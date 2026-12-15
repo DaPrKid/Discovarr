@@ -88,7 +88,16 @@ test('a database from an older release is migrated to the current schema', () =>
     for (const column of ['permissions', 'quota_movie', 'quota_tv', 'notify_email', 'notify_events', 'plex_id', 'theme']) {
       assert.ok(result.userColumns.includes(column), `users.${column} was not added`)
     }
-    for (const column of ['poster_path', 'backdrop_path', 'external_id', 'synced_at']) {
+    for (const column of [
+      'poster_path',
+      'backdrop_path',
+      'external_id',
+      'synced_at',
+      'author',
+      'catalog_id',
+      'publisher',
+      'page_count',
+    ]) {
       assert.ok(result.mediaColumns.includes(column), `media.${column} was not added`)
     }
   } finally {

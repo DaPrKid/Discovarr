@@ -190,10 +190,14 @@ fun MainShell(
             val selected = route
             if (authExpired) {
                 Box(Modifier.fillMaxSize().padding(60.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        "This session has expired. Sign in again to continue.",
-                        style = Palette.SectionTitle,
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            "This session has expired. Sign in again to continue.",
+                            style = Palette.SectionTitle,
+                        )
+                        Spacer(Modifier.height(18.dp))
+                        TvButton(label = "Sign in again", onClick = onSwitchAccount)
+                    }
                 }
             } else {
                 when (selected) {

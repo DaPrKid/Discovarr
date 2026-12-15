@@ -13,7 +13,8 @@ and the app talks to the endpoints Discovarr already exposes.
   Empty shelves are hidden, so a films-only setup looks like it did before books
   existed.
 - **Search** — one field across everything, with the same filter chips the web
-  offers, including the book types only when Readarr is switched on.
+  offers, including the Book and Audiobook chips when the book shelf is switched
+  on.
 - **Title page** — the browser's page, ported: poster, tagline, overview, the
   fact table (release date, runtime, rating, genres, director, studio, library
   state), the cast strip, the season list, the trailer, the Plex button and the
@@ -39,8 +40,9 @@ and the app talks to the endpoints Discovarr already exposes.
   watchlist. *Switch account* asks for another account on the same server without
   retyping the address; *Change Plex profile* re-runs the household picker.
 - **Play on Plex** — hands the title to the Plex app instead of a browser tab.
-- **Only what is switched on** — if the Readarr integration is off, the books and
-  audiobooks shelves, filter chips and copy are never drawn at all.
+- **Only what is switched on** — if the book shelf is off (no Readarr, Shelfarr
+  or Google Books key), the books and audiobooks shelves, filter chips and copy
+  are never drawn at all.
 
 ## Requirements
 
@@ -147,12 +149,12 @@ who signed in.
   focus and folds down to icons while you are reading a page, then opens again the
   moment focus returns to it. Left at the edge of any page walks back to the
   rail, because a viewer should not have to leave a title to reach the menu.
-- **No image library.** Posters come from the public `/img/<size>/<file>` route
-  and Open Library URLs; a small LRU keeps a screen's worth of art in memory.
-- **Books are a setting, not a guess.** `/api/v1/settings` reports
-  `services.readarr.enabled`, so an administrator's app knows immediately. A
-  non-administrator cannot read settings and needs no special case: if the server
-  holds no books and no audiobooks, there is nothing to show either way.
+- **No image library.** Posters come from the public `/img/<size>/<file>` route,
+  and a book uses the cover URL the server stores; a small LRU keeps a screen's
+  worth of art in memory.
+- **Books are a setting, not a guess.** `/api/v1/health` reports `books`, which is
+  public, so a television signed in as a non-administrator also knows whether the
+  shelf exists. It never exposes the address or key of Readarr or Shelfarr.
 - **Pages without an API are read, not guessed.** The watchlist is a form post and
   the calendar is a month grid, so the television reads the markup the browser
   would have shown. That keeps one source of truth, at the cost of depending on
@@ -176,7 +178,7 @@ who signed in.
   needs `https://`, because the session token would otherwise travel in the clear.
 - The session cookie or token is kept in the app's private preferences, not
   encrypted at rest. A rooted box, or an image taken of it, exposes that token;
-  it can be revoked from Discovarr's API tokens page like any other session.
-  Pairing the box with a **TV token** (Settings → API tokens → Create TV token)
+  it can be revoked from Settings → General → Your API tokens like any other session.
+  Pairing the box with a **TV token** (Settings → General → Your API tokens → Create TV token)
   limits the damage: that token browses, searches and files requests, but cannot
   change the account, its password, its users or the server's settings.

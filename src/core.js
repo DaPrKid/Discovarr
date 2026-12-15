@@ -116,11 +116,18 @@ export async function requestMedia({
 
   const media = await resolveMedia({ mediaId, mediaType, tmdbId })
 
-  const permission = media.mediaType === MediaType.MOVIE ? Permission.REQUEST_MOVIE : Permission.REQUEST_TV
+  const permission =
+    media.mediaType === MediaType.MOVIE
+      ? Permission.REQUEST_MOVIE
+      : media.mediaType === MediaType.TV
+        ? Permission.REQUEST_TV
+        : Permission.REQUEST_BOOK
   if (!hasPermission(user, permission)) {
     throw new HttpError(
       403,
-      `You are not allowed to request ${media.mediaType === MediaType.MOVIE ? 'movies' : 'series'}`
+      `You are not allowed to request ${
+        media.mediaType === MediaType.MOVIE ? 'movies' : media.mediaType === MediaType.TV ? 'series' : 'books'
+      }`
     )
   }
 
@@ -147,7 +154,10 @@ export async function requestMedia({
     seasons = picked.sort((a, b) => a - b)
   }
 
-  const limit = media.mediaType === MediaType.MOVIE ? user.quotaMovie : user.quotaTv
+  // Quotas are counted per film and per series; a book is left uncounted, so a
+  // household that never set a book quota is not silently limited.
+  const limit =
+    media.mediaType === MediaType.MOVIE ? user.quotaMovie : media.mediaType === MediaType.TV ? user.quotaTv : 0
   if (limit > 0) {
     const used = store.countMonthlyRequests(user.id, media.mediaType, currentPeriodStart())
     if (used >= limit) {
@@ -161,7 +171,8 @@ export async function requestMedia({
     (Number(user.permissions ?? 0) & Permission.AUTO_APPROVE) === Permission.AUTO_APPROVE
 
   // The profile the requester picked, if it is one of the configured ones.
-  const kind = media.mediaType === MediaType.MOVIE ? 'radarr' : 'sonarr'
+  const kind =
+    media.mediaType === MediaType.MOVIE ? 'radarr' : media.mediaType === MediaType.TV ? 'sonarr' : 'readarr'
   const profile =
     profileIndex !== null && profileIndex !== undefined
       ? profileAt(kind, Number(profileIndex))
@@ -269,7 +280,7 @@ async function approveAndDispatch(request, media, actor) {
         store.createNotification({
           userId: request.userId,
           kind: 'failed',
-          title: `${media.title} could not be sent to ${media.mediaType === MediaType.MOVIE ? 'Radarr' : 'Sonarr'}`,
+          title: `${media.title} could not be sent to ${serviceLabelFor(media.mediaType)}`,
           body: `Gave up after ${attempts} attempt(s): ${error.message}`,
           href: `/media/${media.id}`,
         })
@@ -281,7 +292,7 @@ async function approveAndDispatch(request, media, actor) {
 
     if (exhausted) {
       pushLater(request.userId, 'failed', {
-        title: `${media.title} could not be sent to ${media.mediaType === MediaType.MOVIE ? 'Radarr' : 'Sonarr'}`,
+        title: `${media.title} could not be sent to ${serviceLabelFor(media.mediaType)}`,
         body: `Gave up after ${attempts} attempt(s).`,
         href: `/media/${media.id}`,
       })
@@ -289,6 +300,11 @@ async function approveAndDispatch(request, media, actor) {
 
     return store.getRequestById(request.id)
   }
+}
+
+/** The download service a media type is sent to. */
+function serviceLabelFor(mediaType) {
+  return mediaType === MediaType.MOVIE ? 'Radarr' : mediaType === MediaType.TV ? 'Sonarr' : 'Readarr'
 }
 
 function loadRequest(id) {
@@ -587,7 +603,7 @@ export function saveServiceSelection(kind, selection, actor) {
 
 /** Adds a named profile: a label, a quality profile and a root folder. */
 export function addServiceProfile(kind, input, actor) {
-  const label = kind === 'sonarr' ? 'Sonarr' : 'Radarr'
+  const label = kind === 'sonarr' ? 'Sonarr' : kind === 'readarr' ? 'Readarr' : 'Radarr'
   const name = String(input.name ?? '').trim()
   if (!name) throw new HttpError(400, 'Give the profile a name')
   if (name.length > 60) throw new HttpError(400, 'Profile names are limited to 60 characters')
@@ -623,7 +639,7 @@ export function addServiceProfile(kind, input, actor) {
 
 /** Changes a profile in place: its label, quality profile, folder or default flag. */
 export function editServiceProfile(kind, originalName, input, actor) {
-  const label = kind === 'sonarr' ? 'Sonarr' : 'Radarr'
+  const label = kind === 'sonarr' ? 'Sonarr' : kind === 'readarr' ? 'Readarr' : 'Radarr'
   const existing = serviceProfiles(kind)
   const index = existing.findIndex((profile) => profile.name === String(originalName))
   if (index < 0) throw new HttpError(404, 'Profile not found')
@@ -669,7 +685,7 @@ export function editServiceProfile(kind, originalName, input, actor) {
 }
 
 export function removeServiceProfile(kind, name, actor) {
-  const label = kind === 'sonarr' ? 'Sonarr' : 'Radarr'
+  const label = kind === 'sonarr' ? 'Sonarr' : kind === 'readarr' ? 'Readarr' : 'Radarr'
   const existing = serviceProfiles(kind)
   const remaining = existing.filter((profile) => profile.name !== String(name))
 
@@ -682,7 +698,7 @@ export function removeServiceProfile(kind, name, actor) {
 }
 
 export function setDefaultServiceProfile(kind, name, actor) {
-  const label = kind === 'sonarr' ? 'Sonarr' : 'Radarr'
+  const label = kind === 'sonarr' ? 'Sonarr' : kind === 'readarr' ? 'Readarr' : 'Radarr'
   const existing = serviceProfiles(kind)
   if (!existing.some((profile) => profile.name === String(name))) {
     throw new HttpError(404, 'Profile not found')
@@ -726,6 +742,12 @@ export function updateSettings(input, actor) {
       .map((id) => Number(id))
       .filter((id) => Number.isInteger(id) && id > 0)
     entries['tmdb.services'] = [...new Set(ids)].join(',')
+  }
+  if (input.googleBooksApiKey !== undefined) {
+    entries['books.googleApiKey'] = String(input.googleBooksApiKey ?? '').trim()
+  }
+  if (input.bookApp !== undefined) {
+    entries['books.app'] = input.bookApp === 'shelfarr' ? 'shelfarr' : 'readarr'
   }
   if (input.syncIntervalMinutes !== undefined) {
     entries['sync.intervalMinutes'] = String(Math.max(0, Number(input.syncIntervalMinutes ?? 30) || 0))
@@ -800,7 +822,7 @@ export function updateSettings(input, actor) {
     }
   }
 
-  for (const kind of ['sonarr', 'radarr']) {
+  for (const kind of ['sonarr', 'radarr', 'readarr', 'shelfarr']) {
     const service = input[kind]
     if (!service) continue
 

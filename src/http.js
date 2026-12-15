@@ -32,7 +32,9 @@ function contentSecurityPolicy(nonce) {
     "form-action 'self'",
     `script-src 'self' 'nonce-${nonce}'`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data:",
+    // Book covers come from Google Books and Apple Books, which are not on
+    // this host; https keeps them on an encrypted link.
+    "img-src 'self' data: https:",
     "connect-src 'self'",
     `frame-ancestors ${config.frameAncestors}`,
   ].join('; ')

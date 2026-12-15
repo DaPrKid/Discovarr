@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -39,6 +40,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,6 +89,7 @@ fun DetailScreen(media: Media, client: DiscovarrClient, onBack: () -> Unit) {
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scroll = rememberScrollState()
     // One press moves about a paragraph, not a pixel and not a page.
     val step = with(LocalDensity.current) { 150.dp.toPx() }
@@ -136,7 +139,15 @@ fun DetailScreen(media: Media, client: DiscovarrClient, onBack: () -> Unit) {
         episodes = emptyList()
         if (tmdbId == null) return@LaunchedEffect
         episodesLoading = true
-        val loadedEpisodes = runCatching { client.episodes(tmdbId, number) }.getOrDefault(emptyList())
+        val loadedEpisodes = try {
+            client.episodes(tmdbId, number)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            // Switching seasons cancels this effect. Let the new season win
+            // instead of writing the old one's list over it.
+            throw error
+        } catch (error: Exception) {
+            emptyList()
+        }
         episodeCache[number] = loadedEpisodes
         episodes = loadedEpisodes
         episodesLoading = false
@@ -161,7 +172,10 @@ fun DetailScreen(media: Media, client: DiscovarrClient, onBack: () -> Unit) {
             }
         }
 
-    val inLibrary = shown.isAvailable || page.plexUrl != null
+    // "In your library" is about the file, not about Plex holding a link. A
+    // title that is AVAILABLE but has no Plex match used to read "Not in your
+    // library yet" next to its own Request state.
+    val inLibrary = shown.isAvailable
     val activeRequests = maxOf(shown.activeRequests, detail?.media?.activeRequests ?: 0)
     val libraryLine = when {
         inLibrary && activeRequests > 0 -> "In your library · $activeRequests active request(s)"
@@ -190,7 +204,7 @@ fun DetailScreen(media: Media, client: DiscovarrClient, onBack: () -> Unit) {
         saving = true
         scope.launch {
             try {
-                watched = client.toggleWatchlist(page)
+                watched = client.toggleWatchlist(page, shown.id)
                 status = if (watched) {
                     "Saved ${shown.title} to your watchlist."
                 } else {
@@ -218,17 +232,22 @@ fun DetailScreen(media: Media, client: DiscovarrClient, onBack: () -> Unit) {
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
                     Key.DirectionDown -> {
-                        scope.launch { scroll.animateScrollBy(step) }
+                        // Move to the next control if there is one; the season
+                        // chips and the cast sit below the action row. Scroll
+                        // only when focus can go no further down, which is what
+                        // the README already promised.
+                        if (!focusManager.moveFocus(FocusDirection.Down)) {
+                            scope.launch { scroll.animateScrollBy(step) }
+                        }
                         true
                     }
 
                     Key.DirectionUp -> {
-                        if (scroll.value <= 0) {
-                            false
-                        } else {
+                        if (!focusManager.moveFocus(FocusDirection.Up)) {
+                            if (scroll.value <= 0) return@onPreviewKeyEvent false
                             scope.launch { scroll.animateScrollBy(-step) }
-                            true
                         }
+                        true
                     }
 
                     else -> false
@@ -309,6 +328,10 @@ fun DetailScreen(media: Media, client: DiscovarrClient, onBack: () -> Unit) {
                 when {
                     shown.isAvailable -> Pill(libraryLine, Palette.Success)
 
+                    // Readarr can be hunting a book on its own, with no request
+                    // of ours; that is still "already asked for".
+                    shown.isProcessing -> Pill("Requested", Palette.Accent)
+
                     shown.hasActiveRequest -> Pill("Requested", Palette.Accent)
 
                     else -> TvButton(
@@ -322,6 +345,8 @@ fun DetailScreen(media: Media, client: DiscovarrClient, onBack: () -> Unit) {
                     )
                 }
 
+                // Books carry their own catalogue id and the watchlist accepts
+                // them too, so the same button is offered on every title page.
                 if (loaded || page.tmdbId != null) {
                     TvButton(
                         label = when {

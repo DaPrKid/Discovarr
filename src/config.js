@@ -30,6 +30,12 @@ export const config = {
   // cookie is present, so a cookie-blocking embedded browser still works.
   demoAutoLoginEmail: (process.env.DEMO_AUTO_LOGIN ?? '').trim().toLowerCase() || null,
   tmdbApiKeyEnv: process.env.TMDB_API_KEY ?? '',
+  // Books do not need Readarr: Google Books supplies the catalogue. The key is
+  // optional here because the settings page also stores one.
+  googleBooksApiKeyEnv: process.env.GOOGLE_BOOKS_API_KEY ?? '',
+  // Overridable so tests stand in for Google Books and Apple Books.
+  googleBooksBaseUrl: (process.env.GOOGLE_BOOKS_BASE_URL ?? 'https://www.googleapis.com/books/v1').replace(/\/+$/, ''),
+  audiobookBaseUrl: process.env.AUDIOBOOK_BASE_URL ?? 'https://itunes.apple.com/search',
   // Overridable so tests and TMDB-compatible mirrors can be pointed at another host.
   tmdbBaseUrl: (process.env.TMDB_BASE_URL ?? 'https://api.themoviedb.org/3').replace(/\/+$/, ''),
   // The catalogue behind TMDB's "where to watch" data, which is where the

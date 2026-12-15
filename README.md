@@ -45,7 +45,7 @@ is **public**, like this repository, so `docker pull` needs no login — which i
 also what lets an Unraid Community Apps install pull it with no credentials.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:1.2.6
+docker pull ghcr.io/daprkid/discovarr:2.0.0
 ```
 
 Tags are the bare version (`0.3.0`), `latest` for tagged releases, and
@@ -62,12 +62,12 @@ verbatim with the version swapped, which is why the port, PUID/PGID and volume
 appear here as on the first install.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:1.2.6
+docker pull ghcr.io/daprkid/discovarr:2.0.0
 docker stop discovarr && docker rm discovarr
 docker run -d --name discovarr --restart unless-stopped \
   -p 5057:5057 -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  ghcr.io/daprkid/discovarr:1.2.6
+  ghcr.io/daprkid/discovarr:2.0.0
 ```
 
 Nothing in `/data` is touched between versions; if a release ever needs a
@@ -75,7 +75,11 @@ migration, the release notes say so before this block. **1.2.0** is the first
 one that upgrades the database itself: on first start it moves the schema to the
 current version in a single transaction, and refuses a database written by a
 newer release instead of half-reading it. Settings → Tasks → **Back up now**
-takes a copy of the old one first if you want it.
+takes a copy of the old one first if you want it. **2.0.0** adds the book catalogue
+and the book sync: a 1.2.x database moves to schema 9 on first start, and
+existing films, series, requests and settings stay in place. Existing non-admin
+accounts need the new **Request books** permission ticked by an administrator
+before they can request a book.
 
 ### First run
 
@@ -126,6 +130,20 @@ anonymous pull on every release, so the install cannot break silently.
 - **Discover** — TMDB trending and multi-search once an API key is set, with a
   cached local image proxy (`/img/<size>/<file>`). Without a key the app runs on
   a seeded offline catalog instead of failing.
+- **Books with or without Readarr** — a **Books** tab sits next to Discover. A
+  Google Books API key fills it with books from the whole catalogue, and Apple's
+  public audiobook search adds audiobooks; no second application is needed. The
+  page is laid out like Discover: a **Browse** column with **Discover** (ebooks
+  and audiobooks together), **Ebooks**, **Audiobooks** and **Recommendations**
+  (by the authors this account asked for). The **Filters** column narrows the
+  shelf by format, genre, release years and sort order. Every card carries its
+  cover, author and year and the same **Request** button a film card does. The
+  title page mirrors a film page and lists the author's other books, or the rest
+  of the series, to request from there. A book that is not out yet appears on the
+  calendar. When Readarr or Shelfarr is on as well, its shelf is mirrored in too,
+  and a missing book is sent there when the request is approved. Books are not on
+  TMDB, so they stay out of the Discover feed and their publisher, page count and
+  series fields stay on book rows.
 - **Sign in with Plex.** A Plex account can create its Discovarr account on the
   sign-in page, and picks its profile when the Plex account holds more than one.
   Off by default: any Plex account can complete that flow, so it is opt-in under
@@ -135,9 +153,10 @@ anonymous pull on every release, so the install cannot break silently.
   genres, runtime (or season and episode counts), description, top cast, and
   streaming, rental and purchase options for the configured region (JustWatch
   data via TMDB). Titles nobody has requested yet get a page too.
-- **Settings sections** — General, Integrations, Users, Notifications, API
-  tokens, Tasks and Logs each get their own tab, so the page stays readable as
-  features grow. Signing in always opens Discover.
+- **Settings sections** — General, Integrations, Users, Notifications, Tasks
+  and Logs each get their own tab, so the page stays readable as features grow.
+  General holds the application name, API keys (TMDB and Google Books), your API
+  tokens, streaming services and the theme. Signing in always opens Discover.
 - **Browse** — a sidebar on Discover for Networks, Studios, Movie Genres, Series
   Genres and Recommendations (seeded by the titles you actually request).
 - **Search that answers while you type** — Discover suggests matches with
@@ -208,7 +227,7 @@ anonymous pull on every release, so the install cannot break silently.
   library and titles somebody has requested, so the grid is about this household
   rather than everything TMDB knows. Move between months with the arrows; today
   is outlined, and every entry links through to the full title page.
-- **Calendar feed** — Settings → API tokens → Create calendar link mints a
+- **Calendar feed** — Settings → General → Your API tokens → Create calendar link mints a
   `/calendar.ics?token=…` URL for a phone or desktop calendar. The token is
   scoped to that feed, so a link that leaks into a log or a shared device cannot
   be replayed against the API, and revoking it stops the feed. It carries the
@@ -241,7 +260,7 @@ anonymous pull on every release, so the install cannot break silently.
   it replaces first, and leaves sign-in sessions alone so nobody is signed out.
   Treat a snapshot like a password: it holds the API keys and the SMTP password.
 - **Trailers** — a title page links to its YouTube trailer when TMDB has one.
-- **API tokens** — create a named token in Settings → API tokens and call `/api/v1/…` with
+- **API tokens** — create a named token in Settings → General → Your API tokens and call `/api/v1/…` with
   `Authorization: Bearer <token>`. The token is shown once, stored only as a
   SHA-256 hash, records its last use, and can be revoked without touching your
   password or sessions. A feed link is its own token: it reads the calendar and
@@ -342,6 +361,56 @@ quality profile and root folder. Requests without a pick use the default.
 Settings saved before profiles existed are read as a single default profile, so
 nothing needs re-entering after an upgrade.
 
+### Google Books and audiobooks
+
+Add a Google Books API key in Settings → General, under **API keys**.
+The key is free from the Google Cloud console; the Books API must be enabled on
+the project. With a key, opening **Books** loads new fiction, and the search box
+looks up any title or author. Every visit also asks Apple's public audiobook
+catalogue for unabridged titles (Apple needs no extra key), so audiobooks appear
+beside books with an Audiobook label. Both are copied into the local catalogue,
+so their detail pages, the calendar and the television read the same rows. The
+Google Books API does not list audiobook editions, which is why that half comes
+from Apple Books. The key can also be given as the `GOOGLE_BOOKS_API_KEY`
+environment variable; a key saved on the settings page wins over it.
+
+### Readarr and books
+
+Readarr is optional. Turn it on in the same Integrations tab, under **Books**. Its folders and
+profiles load exactly as Radarr's and Sonarr's do, and the library sync mirrors
+`/api/v1/book` into the catalog as `book` rows. Books appear under **Books** next
+to Discover in the navigation and on the television. The page carries the
+shelf's own search and filters (format, genre, release years, sort), and
+an unreleased book sits on its release month in the calendar and the `.ics`
+feed. A book with a file is Available; one without a file can be requested, and
+approval sets it monitored in Readarr and sends a `BookSearch`, which is what
+makes Readarr look for a release. A catalogue row with no Readarr id is looked
+up by title and author, added with the request's profile, and searched the same
+way. Readarr holds ebooks only, so the catalogue
+from Google Books fills the rest, and Apple Books supplies the audiobooks. A
+book that both Readarr and Google Books know appears once, as the Readarr row,
+so the request button stays available.
+
+### Shelfarr and books
+
+Shelfarr fetches book files itself: it searches the indexers, downloads a
+release and imports it. Settings → Integrations has one **Books** panel: choose
+Readarr or Shelfarr (only the chosen one is switched on), give it a base URL and
+API key, and tick **Enable the book integration**. For Shelfarr, make the API
+token under Settings → General → Your API tokens with the
+`search:read,requests:write` scope. An approved book or audiobook is then added
+to Shelfarr with an immediate search. Discovarr looks the book up on
+`/api/books/lookup` first, then adds it on `POST /api/books` with `mediaType`
+`ebook` or `audiobook` and `searchNow: true`. A book Shelfarr already has is only
+made monitored. `/api/v1` on Shelfarr is its read-only Readarr shim, so Discovarr
+does not use it for writes. When Shelfarr is off or not configured, books go to
+Readarr as before.
+
+The library sync also reads Shelfarr's `/api/books?filter=available`. A book
+with a file on disk is marked **Available** in Discovarr, its request closes and
+the requester is told. A book added straight in Shelfarr gets its own shelf row
+the same way. The sync runs on the interval in Settings → Tasks.
+
 ### Plex
 
 Enter the Plex URL (`http://192.168.1.20:32400`), the token and press **Save and
@@ -380,7 +449,7 @@ without manual `chown`:
 docker run -d --name discovarr -p 5060:5057 \
   -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  --restart unless-stopped ghcr.io/daprkid/discovarr:1.2.6
+  --restart unless-stopped ghcr.io/daprkid/discovarr:2.0.0
 ```
 
 If you prefer to run the process without root at all, start the container with
@@ -421,7 +490,7 @@ and is edited on the Settings page.
 ## API
 
 Session cookie from `POST /api/v1/auth/login`, or a personal token from
-Account → API tokens sent as `Authorization: Bearer <token>`; `filter`/`page`/`take` where
+Settings → General → Your API tokens sent as `Authorization: Bearer <token>`; `filter`/`page`/`take` where
 relevant. Admin-only endpoints require the matching permission. The iCalendar
 feed at `/calendar.ics` takes the same header, or its own calendar-scoped token
 as `?token=` for clients that cannot send one. A TV token authenticates the same

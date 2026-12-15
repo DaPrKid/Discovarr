@@ -58,6 +58,7 @@ import {
   serviceProfiles,
   serviceSummary,
   testServiceConnection,
+  testShelfarrConnection,
 } from './services.js'
 import {
   collectionDetails,
@@ -84,6 +85,14 @@ import {
   TYPE_GENRE_IDS,
 } from './tmdb.js'
 import { brandNames as resolveBrandNames, searchBrands } from './brands.js'
+import {
+  bookCatalogConfigured,
+  bookSourceName,
+  externalBookUrl,
+  importBookCatalog,
+  MAX_CATALOG_PAGES,
+  testBookCatalog,
+} from './bookcatalog.js'
 import { cardKey, cardLinks, serviceLinks } from './watch.js'
 import { forgetPlex, plexEntries, plexEntryFor, plexSettings, testPlexConnection } from './plex.js'
 import { syncLibrary, syncState } from './sync.js'
@@ -97,6 +106,7 @@ import { updateNotifications } from './core.js'
 import { APP_VERSION as BUILD_VERSION } from './constants.js'
 import {
   applyFirstServiceDefaults,
+  bookAppFromBody,
   loadOptionsForPage,
   permissionsFromBody,
   pushCard,
@@ -178,7 +188,7 @@ function formDone(req, res, error = null) {
 }
 
 function parseType(value) {
-  return value === MediaType.MOVIE || value === MediaType.TV ? value : 'all'
+  return [MediaType.MOVIE, MediaType.TV, MediaType.BOOK, MediaType.AUDIOBOOK].includes(value) ? value : 'all'
 }
 
 function pageUser(req, res) {
@@ -516,6 +526,8 @@ const VOTES = Object.freeze([
 
 // Titles per page in the Discover and browse grids.
 const PER_PAGE = 24
+/** Two rows of book covers fill the window; twelve keeps the shelf on one screen. */
+const BOOK_PER_PAGE = 12
 
 function sortKey(value) {
   return SORT_TABS.some(([key]) => key === value) ? value : 'popular'
@@ -626,6 +638,11 @@ function browseNav(browse) {
 }
 
 function discoverLayout(browse, body, rail = '') {
+  return layoutWithNav(browseNav(browse), body, rail)
+}
+
+/** The Discover frame, for a page that brings its own Browse column. */
+function layoutWithNav(nav, body, rail = '') {
   // Each sidebar hides itself from a button in its own header. These two only
   // appear while a panel is folded away, so there is always a way back without
   // a strip of controls taking up room above the grid.
@@ -640,7 +657,7 @@ function discoverLayout(browse, body, rail = '') {
 
   // On a phone the two sidebars become sheets over the grid, and the scrim is
   // what closes them when a tap lands anywhere else.
-  return `<div class="discover${rail ? ' has-rail' : ''}">${browseNav(browse)}<div class="discover-main">${restore}${body}</div>${rail}<div class="drawer-scrim" data-drawer-scrim hidden></div></div>`
+  return `<div class="discover${rail ? ' has-rail' : ''}">${nav}<div class="discover-main">${restore}${body}</div>${rail}<div class="drawer-scrim" data-drawer-scrim hidden></div></div>`
 }
 
 function plexFor(plex, mediaType, tmdbId) {
@@ -948,7 +965,7 @@ function browseUnavailable(what) {
     </div>
     <section class="panel">
       <p>Add a TMDB API key under
-        <a class="inline-link" href="/settings?tab=integrations">Settings → Integrations</a>
+        <a class="inline-link" href="/settings?tab=general">Settings → General</a>
         to browse ${escapeHtml(what.toLowerCase())}.</p>
     </section>`
 }
@@ -1051,6 +1068,767 @@ function discoverBody({
           })
     }`
   )
+}
+
+/** The formats the shelf can be narrowed to; no tab row is needed for them. */
+const BOOK_FORMATS = ['all', MediaType.BOOK, MediaType.AUDIOBOOK]
+
+function bookFilters(url) {
+  const params = url.searchParams
+  const pick = (name, allowed, fallback) => (allowed.includes(params.get(name)) ? params.get(name) : fallback)
+  const year = (name) => {
+    const value = Number(params.get(name))
+    return Number.isInteger(value) && value >= 1000 && value <= 2100 ? value : null
+  }
+
+  return {
+    q: String(params.get('q') ?? '').trim(),
+    type: pick('type', BOOK_FORMATS, 'all'),
+    // Discover mixes the two formats; Recommendations follows the requests.
+    section: pick('section', ['discover', 'recommendations'], 'discover'),
+    author: String(params.get('author') ?? '').trim(),
+    genre: String(params.get('genre') ?? '').trim(),
+    from: year('from'),
+    to: year('to'),
+    sort: pick('sort', ['release', 'title', 'author'], 'release'),
+    // How many Google result pages the shelf has asked for so far.
+    pages: Math.min(MAX_CATALOG_PAGES, Math.max(1, Math.trunc(Number(params.get('pages')) || 1))),
+  }
+}
+
+/** Only the filters that were set, so a link does not carry empty fields. */
+function bookQuery(filters) {
+  return Object.fromEntries(
+    Object.entries(filters).filter(
+      ([name, value]) =>
+        value !== null &&
+        value !== '' &&
+        value !== 'all' &&
+        value !== 'discover' &&
+        value !== 'release' &&
+        !(name === 'pages' && Number(value) <= 1)
+    )
+  )
+}
+
+function bookHref(filters, patch = {}) {
+  const next = { ...filters, ...patch }
+  const search = new URLSearchParams(bookQuery(next))
+  return `/books${search.size ? `?${search}` : ''}`
+}
+
+/** One shelf, filtered the same way on the server, so it works without script. */
+function filterBooks(items, filters, fresh = new Set()) {
+  const query = filters.q.toLowerCase()
+
+  const kept = items.filter((item) => {
+    // Rows that arrived from this request's catalogue search already matched
+    // it; their description often does not repeat the word, so they skip the
+    // local query. Older rows still have to match.
+    if (
+      query &&
+      !fresh.has(item.tmdbId) &&
+      ![item.title, item.author, item.overview].some((field) => String(field ?? '').toLowerCase().includes(query))
+    ) {
+      return false
+    }
+    if (filters.type !== 'all' && item.mediaType !== filters.type) return false
+    if (filters.author && item.author !== filters.author) return false
+    if (filters.genre && !(item.genres ?? []).includes(filters.genre)) return false
+
+    const year = Number(String(item.releaseDate ?? '').slice(0, 4)) || null
+    if (filters.from && (!year || year < filters.from)) return false
+    if (filters.to && (!year || year > filters.to)) return false
+
+    return true
+  })
+
+  return kept.sort((left, right) => {
+    if (filters.sort === 'title') return left.title.localeCompare(right.title)
+    if (filters.sort === 'author') return String(left.author ?? '').localeCompare(String(right.author ?? ''))
+    return String(right.releaseDate ?? '').localeCompare(String(left.releaseDate ?? ''))
+  })
+}
+
+function mergeBookShelf(items) {
+  // Readarr owns a book that is also in Google Books. The owned row is the one
+  // with a status and a request button, so its catalogue duplicate is dropped.
+  const key = (item) =>
+    `${item.mediaType}:${bookTitleKey(item.title)}|${String(item.author ?? '')
+      .toLowerCase()
+      .trim()}`
+  const owned = new Map()
+  for (const item of items) {
+    if (item.catalogId) continue
+    const name = key(item)
+    if (!owned.has(name)) owned.set(name, [])
+    owned.get(name).push(item)
+  }
+
+  return items.filter((item) => {
+    if (!item.catalogId) return true
+    const copies = owned.get(key(item))
+    if (!copies) return true
+    // A numbered catalogue volume only merges with the copy of that volume;
+    // an unnumbered title merges with the library's copy of the same book.
+    const number = bookSeriesNumber(item)
+    return !copies.some((copy) => number === null || bookSeriesNumber(copy) === number)
+  })
+}
+
+/**
+ * The series name a catalogue title carries, when it has one. Google Books has
+ * no series field, so the title is the only place it shows: "Dune (Dune, #2)".
+ */
+/** "A Series of Unfortunate Events, Books 1-11" is a bundle, not a name. */
+function cleanSeriesName(value) {
+  return String(value ?? '')
+    .replace(/,\s*(?:books?|volumes?)\s*[\d\s\-–]+$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * The series a title names and its place in it. Google Books has no series
+ * field, so the title is the only place it shows: "Dune (Dune, #2)" or
+ * "The Bad Beginning (A Series of Unfortunate Events)".
+ */
+function bookSeriesInfo(media) {
+  const title = String(media?.title ?? '').replace(/\s+/g, ' ').trim()
+  const patterns = [
+    // "Dune (Dune, #2)", "The Bad Beginning (A Series of Unfortunate Events, Book 1)"
+    [/\(([^()]+?)\s*,\s*(?:book\s*)?#?\s*(\d+)\s*\)/i, true],
+    // "Dune (Dune #2)"
+    [/\(([^()#]+?)\s*#\s*(\d+)\s*\)/i, true],
+    // A Readarr title often names the run and the volume without brackets:
+    // "A Series of Unfortunate Events #13: The End".
+    [/^([^:#]+?)\s*#\s*(\d+)\b/i, true],
+    // "Dune: Book 2"
+    [/^([^:]+?)\s*:\s*(?:book|volume|vol\.?)\s*(\d+)\b/i, true],
+    // The whole bracket is the run: "(A Series of Unfortunate Events)".
+    [/\(([^()]*\bseries\b[^()]*)\)/i, false],
+  ]
+
+  for (const [pattern, numbered] of patterns) {
+    const match = title.match(pattern)
+    if (!match) continue
+    const name = cleanSeriesName(match[1])
+    if (!name) continue
+    const number = numbered ? Number(match[2]) : null
+    return { name, number: Number.isInteger(number) && number > 0 ? number : null }
+  }
+
+  return { name: null, number: null }
+}
+
+function bookSeriesName(media) {
+  return bookSeriesInfo(media).name
+}
+
+/** The author page, so a name on a book page opens every book by that author. */
+function authorHref(name) {
+  return `/books/author?name=${encodeURIComponent(String(name ?? '').split(',')[0].trim())}`
+}
+
+/** The other shelf rows by this author, the same series first. */
+function bookSiblings(items, media, seriesName) {
+  const names = new Set(
+    String(media.author ?? '')
+      .split(',')
+      .map((name) => name.trim().toLowerCase())
+      .filter(Boolean)
+  )
+  if (names.size === 0) return []
+
+  const sameAuthor = items.filter(
+    (item) =>
+      item.id !== media.id &&
+      String(item.author ?? '')
+        .split(',')
+        .some((name) => names.has(name.trim().toLowerCase()))
+  )
+  if (!seriesName) return sameAuthor
+
+  const series = sameAuthor.filter((item) => bookSeriesName(item) === seriesName)
+  return [...series, ...sameAuthor.filter((item) => !series.includes(item))]
+}
+
+/** A title without its series bracket, subtitle or volume number, for matching. */
+function bookTitleKey(title) {
+  return String(title ?? '')
+    .toLowerCase()
+    .replace(/\([^()]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[:–—-]\s*(?:book|volume|vol\.?)\s*\d+.*$/i, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+/**
+ * The library's own copy of a catalogue row. Readarr names a book "The Bad
+ * Beginning"; Google adds the series in brackets, so the two rows never share
+ * a title. The shelf is matched on the bare title instead.
+ */
+function ownedBookCopy(book, shelf) {
+  if (!book?.catalogId || !Array.isArray(shelf)) return null
+  const key = bookTitleKey(book.title)
+  if (!key) return null
+
+  const candidates = shelf.filter(
+    (item) => !item.catalogId && item.mediaType === book.mediaType && bookTitleKey(item.title) === key
+  )
+  if (!candidates.length) return null
+
+  const number = bookSeriesNumber(book)
+  if (number === null) return candidates[0]
+  return candidates.find((item) => bookSeriesNumber(item) === number) ?? candidates[0]
+}
+
+/** The library state of a book, from its own row or the copy Readarr holds. */
+function bookState(book, shelf) {
+  const owned = ownedBookCopy(book, shelf)
+  return {
+    owned,
+    status: owned?.status ?? book.status,
+    active: (owned?.activeRequests ?? 0) + (book.activeRequests ?? 0),
+  }
+}
+
+/** True when a book needs no request: a file is there or one is on the way. */
+function bookOnShelf(book, shelf) {
+  const { status, active } = bookState(book, shelf)
+  return (
+    status === MediaStatus.AVAILABLE ||
+    status === MediaStatus.PROCESSING ||
+    status === MediaStatus.PENDING ||
+    active > 0
+  )
+}
+
+/** A catalogue title names its place in the run: "(Dune, #2)" or "Book 2". */
+function bookSeriesNumber(media) {
+  return bookSeriesInfo(media).number
+}
+
+/** Every row of one series in volume order, this book first so its row wins. */
+function seriesVolumes(items, media, seriesName) {
+  if (!seriesName) return []
+
+  const wanted = seriesName.toLowerCase()
+  const seen = new Map()
+  const ids = new Set()
+  const list = []
+  for (const item of [media, ...items]) {
+    const name = bookSeriesName(item)
+    if (!name || name.toLowerCase() !== wanted) continue
+    // The shelf holds the open book too, so its own row is read once.
+    if (ids.has(item.id)) continue
+    ids.add(item.id)
+    // A catalogue row and the library's own copy of one volume collapse into
+    // one line; two numbered volumes keep their own.
+    const key = `${bookTitleKey(item.title)}#${bookSeriesNumber(item) ?? ''}|${item.mediaType}`
+    const catalog = Boolean(item.catalogId)
+    const earlier = seen.get(key)
+    // Two catalogue printings of one volume are different editions, so both
+    // stay. Only the library's own copy folds into the catalogue row.
+    if (earlier && (!catalog || !earlier.catalog)) continue
+    seen.set(key, { catalog: (earlier?.catalog ?? false) || catalog })
+    list.push(item)
+  }
+
+  const number = (book) => bookSeriesNumber(book) ?? 9999
+  return list.sort(
+    (left, right) =>
+      number(left) - number(right) ||
+      String(left.releaseDate ?? '').localeCompare(String(right.releaseDate ?? ''))
+  )
+}
+
+/**
+ * The books a book page lists under it: the whole series when the title names
+ * one, otherwise the author's other books. The catalogue is asked first, so a
+ * series shows every volume even after a different search filled the shelf.
+ */
+async function loadBookSeries(media, userId) {
+  const seriesName = bookSeriesName(media)
+  const authorName = String(media.author ?? '').split(',')[0].trim()
+  // The panel reads the unmerged shelf, so a catalogue volume stays listed
+  // even when Readarr holds the same book under its own title.
+  const rawNow = () => [
+    ...getCatalog({ type: MediaType.BOOK, userId }),
+    ...getCatalog({ type: MediaType.AUDIOBOOK, userId }),
+  ]
+  const shelfNow = () => mergeBookShelf(rawNow())
+
+  if (bookCatalogConfigured()) {
+    const query = seriesName ? `intitle:"${seriesName}"` : authorName ? `inauthor:"${authorName}"` : ''
+    if (query) {
+      await importBookCatalog({ query, pages: seriesName ? 2 : 1, audiobooks: false }).catch(() => null)
+      // A phrase search can miss volumes that name the run in another way, so
+      // a thin answer is asked again by series and author together.
+      if (seriesName && authorName && seriesVolumes(rawNow(), media, seriesName).length < 2) {
+        await importBookCatalog({
+          query: `"${seriesName}" ${authorName}`,
+          pages: 1,
+          audiobooks: false,
+        }).catch(() => null)
+      }
+    }
+  }
+
+  const shelf = shelfNow()
+
+  return {
+    seriesName,
+    shelf,
+    related: seriesName
+      ? seriesVolumes(rawNow(), media, seriesName)
+      : bookSiblings(shelf, media, null).slice(0, 12),
+  }
+}
+
+/** A tie-in, rare or collected printing of a book rather than a plain volume. */
+function bookEditionTitle(title) {
+  return /\b(?:rare|special|deluxe|collector'?s?|anniversary|illustrated|tie[-\s]?in|edition|boxed|box set|omnibus|complete|collection|bundle|cd|audiobook|unabridged|abridged|reissue)\b/i.test(
+    String(title ?? '')
+  )
+}
+
+/** Another printing of the same book: same title, with edition wording added. */
+function bookEditions(media, related) {
+  const base = bookTitleKey(media.title)
+  if (!base) return []
+  return related.filter(
+    (book) =>
+      book.id !== media.id &&
+      bookEditionTitle(book.title) &&
+      bookTitleKey(book.title).includes(base)
+  )
+}
+
+/** The print run a book belongs to: its series volumes from the same year. */
+function bookCollection(media, related) {
+  // Another printing of this book moves to the bottom of the page instead.
+  const editions = bookEditions(media, related)
+  const volumes = related.filter((book) => !editions.includes(book))
+  const pool = volumes.length ? volumes : related
+  const year = String(media.releaseDate ?? '').slice(0, 4)
+  if (!year) return pool
+  const own = pool.filter((book) => String(book.releaseDate ?? '').slice(0, 4) === year)
+  // A run with one book a year has no rival printing, so the whole series is
+  // its collection then; a page never lists only the book already open.
+  return own.length > 1 ? own : pool
+}
+
+/**
+ * The rest of a series sits beside the book, like a film's collection: every
+ * volume with a tick, and one button that requests the ticked books. The card
+ * shows the collection of the book on screen, so a 2026 reprint lists the 2026
+ * set only and not the printings of other years.
+ */
+function seriesPanel({ media, seriesName, related, shelf = [] }) {
+  if (!related.length) return ''
+
+  const collection = bookCollection(media, related)
+  const scoped = collection.length < related.length
+  const count = collection.length
+  const missing = collection.filter(
+    (book) => book.id !== media.id && !bookOnShelf(book, shelf)
+  ).length
+  const year = String(media.releaseDate ?? '').slice(0, 4)
+  const summary =
+    scoped && year
+      ? `${count} book${count === 1 ? '' : 's'} · ${escapeHtml(year)} collection · tick any you are missing`
+      : `${count} book${count === 1 ? '' : 's'} in this series · tick any you are missing`
+
+  const row = (book) => {
+    const current = book.id === media.id
+    const status = bookState(book, shelf).status
+    const done = bookOnShelf(book, shelf)
+    const year = String(book.releaseDate ?? '').slice(0, 4)
+    const state = current
+      ? ' · This book'
+      : status === MediaStatus.AVAILABLE
+        ? ' · In library'
+        : done
+          ? ' · Requested'
+          : ''
+
+    return `<li class="collection-part${current ? ' is-current' : ''}">
+      <input type="checkbox" name="ids" value="${book.id}" ${
+        current || done ? 'disabled' : 'checked'
+      } data-series-book aria-label="Select ${escapeHtml(book.title)}" />
+      <a class="collection-poster" href="/media/${book.id}" aria-hidden="true" tabindex="-1">${poster(
+        book
+      )}</a>
+      <span class="collection-text">
+        <a href="/media/${book.id}">${escapeHtml(book.title)}</a>
+        <span class="muted small">${escapeHtml(year)}${escapeHtml(state)}</span>
+      </span>
+    </li>`
+  }
+
+  return `<aside class="collection-side panel book-series">
+    <h2 style="margin: 0">${escapeHtml(seriesName)}</h2>
+    <p class="muted small">${summary}</p>
+    <form method="post" action="/books/series/request" class="collection-form" data-series-form>
+      <input type="hidden" name="seriesId" value="${media.id}" />
+      <input type="hidden" name="returnTo" value="/media/${media.id}" />
+      <label class="switch-row">
+        <input type="checkbox" data-select-all ${missing ? 'checked' : ''} />
+        <span>Select all</span>
+      </label>
+      <div class="series-scroll"><ul class="collection-parts">${collection
+        .map(row)
+        .join('')}</ul></div>
+      ${
+        missing
+          ? '<button class="btn" type="submit">Request selected</button>'
+          : '<button class="btn" type="button" disabled>All books requested</button>'
+      }
+    </form>
+  </aside>`
+}
+
+/**
+ * Suggestions from the requests this account already made: other shelf rows by
+ * the same authors, without the books asked for.
+ */
+function recommendBooks(items, userId) {
+  const authors = new Set()
+  const asked = new Set()
+
+  for (const request of store.listRequests({ userId })) {
+    // The request row joins only the title, type and status, so the whole
+    // record is read here for the author the suggestion follows.
+    const media = store.getMedia(request.mediaId)
+    if (!media || (media.mediaType !== MediaType.BOOK && media.mediaType !== MediaType.AUDIOBOOK)) continue
+    asked.add(media.id)
+    for (const name of String(media.author ?? '').split(',')) {
+      const key = name.trim().toLowerCase()
+      if (key) authors.add(key)
+    }
+  }
+
+  if (authors.size === 0) return []
+
+  return items.filter(
+    (item) =>
+      !asked.has(item.id) &&
+      String(item.author ?? '')
+        .split(',')
+        .some((name) => authors.has(name.trim().toLowerCase()))
+  )
+}
+
+/** The left Browse column: the shelf sections first, then genres and authors.
+ * Ebooks and audiobooks are separate sections here rather than tabs, so the
+ * whole shelf matches the Discover frame.
+ */
+function booksNav(filters) {
+  const link = (label, patch, active) =>
+    `<a class="browse-link${active ? ' is-active' : ''}" href="${bookHref(filters, patch)}">${escapeHtml(label)}</a>`
+
+  const sections = [
+    ['Discover', { section: 'discover', type: 'all' }, filters.section === 'discover' && filters.type === 'all'],
+    ['Ebooks', { section: 'discover', type: MediaType.BOOK }, filters.section === 'discover' && filters.type === MediaType.BOOK],
+    ['Audiobooks', { section: 'discover', type: MediaType.AUDIOBOOK }, filters.section === 'discover' && filters.type === MediaType.AUDIOBOOK],
+    ['Recommendations', { section: 'recommendations', type: 'all' }, filters.section === 'recommendations'],
+  ]
+    .map(([label, patch, active]) => link(label, patch, active))
+    .join('')
+
+  return `<aside class="browse-nav">
+    <div class="browse-head">
+      <p class="browse-heading">Browse</p>
+      <button class="panel-hide" type="button" data-panel="nav" aria-pressed="true" aria-label="Hide menu" title="Hide menu">&#8249;</button>
+    </div>
+    ${sections}
+  </aside>`
+}
+
+/** The right Filters column, in the same rail the Discover browse pages use. */
+function booksRail(filters, genres) {
+  const options = (values, empty) => [['', empty], ...values.map((value) => [value, value])]
+  const hidden = [
+    filters.q ? `<input type="hidden" name="q" value="${escapeHtml(filters.q)}" />` : '',
+    filters.section === 'recommendations' ? '<input type="hidden" name="section" value="recommendations" />' : '',
+    // A format section already shows one format, so the rail keeps it without
+    // asking again; only Discover offers the choice.
+    filters.type !== 'all' ? `<input type="hidden" name="type" value="${escapeHtml(filters.type)}" />` : '',
+    filters.pages > 1 ? `<input type="hidden" name="pages" value="${filters.pages}" />` : '',
+  ].join('')
+
+  const years = `<div class="rail-field">
+      <span>Released between</span>
+      <div class="rail-years">
+        <input type="number" name="from" min="1000" max="2100" step="1" placeholder="From" aria-label="Released from year" value="${filters.from ?? ''}" />
+        <span class="muted small">–</span>
+        <input type="number" name="to" min="1000" max="2100" step="1" placeholder="To" aria-label="Released up to year" value="${filters.to ?? ''}" />
+      </div>
+    </div>`
+
+  return `<form class="filter-rail" method="get" action="/books" data-filter-form>
+    ${hidden}
+    <div class="rail-head">
+      <strong>Filters</strong>
+      <div class="rail-head-actions">
+        <a class="rail-clear" href="/books">Clear all</a>
+        <button class="panel-hide" type="button" data-panel="rail" aria-pressed="true" aria-label="Hide filters" title="Hide filters">&#8250;</button>
+      </div>
+    </div>
+    ${
+      filters.type === 'all'
+        ? railGroup(
+            'Format',
+            '',
+            true,
+            selectField(
+              'type',
+              '',
+              [
+                ['all', 'Ebooks and audiobooks'],
+                [MediaType.BOOK, 'Ebooks'],
+                [MediaType.AUDIOBOOK, 'Audiobooks'],
+              ],
+              filters.type
+            )
+          )
+        : ''
+    }
+    ${railGroup(
+      'Genre',
+      filters.genre ? '1' : '',
+      Boolean(filters.genre),
+      selectField('genre', '', options(genres, 'All genres'), filters.genre)
+    )}
+    ${railGroup('Released between', filters.from || filters.to ? '1' : '', true, years)}
+    ${railGroup(
+      'Sort by',
+      filters.sort !== 'release' ? '1' : '',
+      true,
+      selectField(
+        'sort',
+        '',
+        [
+          ['release', 'Newest release'],
+          ['title', 'Title A–Z'],
+          ['author', 'Author A–Z'],
+        ],
+        filters.sort
+      )
+    )}
+    <button class="btn btn-sm rail-apply" type="submit">Apply filters</button>
+  </form>`
+}
+
+/** The Books tab: shelf, search, filters and pages, like Discover for books. */
+function booksBody({ items, filters, page, totalPages, enabled, configured, catalog = false, error = null }) {
+  const recommendations = filters.section === 'recommendations'
+  const heading = recommendations
+    ? 'Book recommendations'
+    : filters.type === MediaType.BOOK
+      ? 'Ebooks'
+      : filters.type === MediaType.AUDIOBOOK
+        ? 'Audiobooks'
+        : 'Books'
+  const narrowed = Boolean(filters.q || filters.author || filters.genre || filters.from || filters.to)
+
+  const grid = items.length
+    ? `<div class="books-grid">${items
+        .map((item) => mediaCard(item, { returnTo: bookHref(filters), local: item }))
+        .join('')}</div>`
+    : `<p class="empty">${
+        recommendations
+          ? 'Request a book or audiobook and suggestions by the same author appear here.'
+          : catalog
+            ? narrowed
+              ? 'No book matches these filters.'
+              : 'Search Google Books above to fill the shelf.'
+          : !enabled
+            ? 'Books are not enabled. Turn on Readarr or Shelfarr in Settings → Integrations, or add a Google Books API key in Settings → General, to see the book shelf.'
+            : !configured
+              ? 'The book application needs a URL and API key in Settings → Integrations.'
+              : narrowed
+                ? 'No book on the shelf matches these filters.'
+                : 'The shelf is empty. Add books in Readarr or Shelfarr, then run a sync.'
+      }</p>`
+
+  const hidden = bookQuery(filters)
+  // A new search starts again at the first Google page.
+  const hiddenFields = Object.entries(hidden)
+    .filter(([name]) => name !== 'q' && name !== 'pages')
+    .map(([name, value]) => `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(String(value))}" />`)
+    .join('')
+
+  return `<div class="books-page">
+    <div class="page-head">
+      <h1>${heading}</h1>
+      <form class="search" method="get" action="/books">
+        <input type="search" name="q" value="${escapeHtml(filters.q)}" placeholder="Search title, author or description" aria-label="Search books" />
+        ${hiddenFields}
+        <button class="btn btn-ghost" type="submit">Search</button>
+      </form>
+    </div>
+    ${alert({ error })}
+    ${grid}
+    ${pagination({ page, totalPages, basePath: '/books', params: bookQuery(filters), center: true })}
+  </div>`
+}
+
+/** One book: the same frame as a film page, with the request and its siblings. */
+function bookDetailBody({ user, media, related = [], seriesName = null, shelf = [], notice, error }) {
+  const profiles = serviceProfiles('readarr')
+  const fallback = profiles.find((profile) => profile.isDefault) ?? profiles[0] ?? null
+  const usesShelfarr = serviceSummary('shelfarr').enabled
+  // Readarr may hold the book under its own title, without the series bracket
+  // Google adds, so the library state comes from that copy when it exists.
+  const state = bookState(media, shelf)
+  const available = state.status === MediaStatus.AVAILABLE
+  // Readarr can be monitoring a book on its own, with no Discovarr request:
+  // both cases mean "already asked for", so neither offers the button again.
+  const requested =
+    state.active > 0 || state.status === MediaStatus.PROCESSING || state.status === MediaStatus.PENDING
+  const year = formatDate(media.releaseDate)
+  const external = externalBookUrl(media)
+  const source = bookSourceName(media)
+  const audio = media.mediaType === MediaType.AUDIOBOOK
+
+  const facts = [
+    ['Author', media.author, media.author ? authorHref(media.author) : null],
+    ['Release date', year],
+    ['Publisher', media.publisher],
+    ['Pages', media.pageCount ? `${media.pageCount} pages` : ''],
+    ['Genres', (media.genres ?? []).join(', ')],
+    seriesName ? ['Series', seriesName] : null,
+    media.catalogId ? ['Catalogue', source] : null,
+    ['Library', `${MEDIA_STATUS_LABEL[state.status] ?? 'Unknown'}${requested ? ' · requested' : ''}`],
+  ].filter((fact) => fact && fact[1])
+
+  const action = available
+    ? '<p class="badge badge-available">Available</p>'
+    : requested
+      ? '<p class="badge badge-pending">Requested</p>'
+      : `<form method="post" action="/media/${media.id}/request" class="request-actions">
+          <input type="hidden" name="returnTo" value="/media/${media.id}" />
+          <button class="btn" type="submit">Request ${audio ? 'audiobook' : 'book'}</button>
+          <span class="muted small">${
+            usesShelfarr
+              ? `Shelfarr searches for the ${audio ? 'audiobook' : 'book'} and downloads it.`
+              : audio
+                ? 'An administrator adds the audiobook to the library.'
+                : `Readarr monitors the book and searches for a release${
+                    fallback ? ` with “${escapeHtml(fallback.name)}”` : ''
+                  }.`
+          }</span>
+        </form>`
+
+  // The series sits beside the book, like a film's collection beside a film.
+  const series = seriesName ? seriesPanel({ media, seriesName, related, shelf }) : ''
+  // No series in the title: the author's other books still follow, as cards.
+  const more =
+    !seriesName && related.length
+      ? `<section class="book-more">
+        <h2 class="section-title">More by ${
+          media.author
+            ? `<a class="inline-link" href="${escapeHtml(authorHref(media.author))}">${escapeHtml(media.author)}</a>`
+            : 'this author'
+        }</h2>
+        <div class="books-grid">${related
+          .map((item) => mediaCard(item, { returnTo: `/media/${media.id}`, local: item }))
+          .join('')}</div>
+      </section>`
+      : ''
+
+  // A limited or tie-in printing of this book sits at the bottom of its page,
+  // apart from the series list.
+  const editions = bookEditions(media, related)
+  const editionSection = editions.length
+    ? `<section class="book-editions panel">
+        <h2 class="section-title">Other editions of this book</h2>
+        <p class="muted small">Limited, special and tie-in printings.</p>
+        <ul class="edition-list">${editions
+          .map((book) => {
+            const status = bookState(book, shelf).status
+            const done = bookOnShelf(book, shelf)
+            const editionYear = String(book.releaseDate ?? '').slice(0, 4)
+            const state =
+              status === MediaStatus.AVAILABLE ? ' · In library' : done ? ' · Requested' : ''
+            return `<li class="collection-part">
+              <a class="collection-poster" href="/media/${book.id}" aria-hidden="true" tabindex="-1">${poster(
+                book
+              )}</a>
+              <span class="collection-text">
+                <a href="/media/${book.id}">${escapeHtml(book.title)}</a>
+                <span class="muted small">${escapeHtml(editionYear)}${escapeHtml(state)}</span>
+              </span>
+            </li>`
+          })
+          .join('')}</ul>
+      </section>`
+    : ''
+
+  const meta = [
+    audio ? 'Audiobook' : 'Ebook',
+    media.author
+      ? `<a class="inline-link" href="${escapeHtml(authorHref(media.author))}">${escapeHtml(media.author)}</a>`
+      : null,
+    year ? year.slice(0, 4) : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  const watched = user ? store.isWatched(user.id, media.tmdbId, media.mediaType) : false
+  const watchToggle = `<form method="post" action="/watchlist/toggle" class="watch-toggle">
+      <input type="hidden" name="tmdbId" value="${escapeHtml(String(media.tmdbId))}" />
+      <input type="hidden" name="mediaType" value="${escapeHtml(media.mediaType)}" />
+      <input type="hidden" name="title" value="${escapeHtml(media.title)}" />
+      <input type="hidden" name="posterPath" value="${escapeHtml(media.posterPath ?? '')}" />
+      <input type="hidden" name="releaseDate" value="${escapeHtml(media.releaseDate ?? '')}" />
+      <input type="hidden" name="returnTo" value="/media/${media.id}" />
+      <button class="btn btn-sm btn-ghost" type="submit">${watched ? '★ Saved to your watchlist' : '☆ Save to watchlist'}</button>
+    </form>`
+
+  return `<a class="back" href="/books">← Back to books</a>
+    ${alert({ notice, error })}
+    <div class="detail-wrap${series ? ' has-collection' : ''}">
+      <div class="detail-main">
+        <section class="detail">
+          ${poster(media, 'poster-lg')}
+          <div class="detail-body">
+            <h1>${escapeHtml(media.title)}</h1>
+            <p class="media-meta">${meta}</p>
+            <p class="overview">${escapeHtml(media.overview || 'No description available yet.')}</p>
+            ${
+              facts.length
+                ? `<dl class="facts">${facts
+                    .map(
+                      ([label, value, href]) =>
+                        `<div class="fact"><dt>${escapeHtml(label)}</dt><dd>${
+                          href
+                            ? `<a class="inline-link" href="${escapeHtml(href)}">${escapeHtml(value)}</a>`
+                            : escapeHtml(value)
+                        }</dd></div>`
+                    )
+                    .join('')}</dl>`
+                : ''
+            }
+            ${action}
+            ${watchToggle}
+            ${
+              external
+                ? `<p class="muted small"><a class="inline-link" href="${escapeHtml(
+                    external
+                  )}" target="_blank" rel="noreferrer noopener">Open on ${escapeHtml(source)}</a></p>`
+                : ''
+            }
+          </div>
+        </section>
+        ${more}
+        ${editionSection}
+      </div>
+      ${series}
+    </div>`
 }
 
 /**
@@ -1803,45 +2581,82 @@ function episodesHtml(season) {
 // Requests
 // ---------------------------------------------------------------------------
 
-function watchlistBody({ items, notice, error }) {
-  const cards = items.map((item) => {
-    const local = store.getMediaByTmdb(item.tmdbId, item.mediaType)
+function watchlistBody({ items, type = 'all', notice, error }) {
+  const isBook = (item) => item.mediaType === MediaType.BOOK || item.mediaType === MediaType.AUDIOBOOK
+  const shown =
+    type === 'books' ? items.filter(isBook) : type === 'media' ? items.filter((item) => !isBook(item)) : items
+
+  // A saved catalogue book may be held by Readarr under its own title, so the
+  // shelf is read once to find that copy.
+  const shelf = shown.some(isBook)
+    ? mergeBookShelf([
+        ...store.listMedia({ type: MediaType.BOOK }),
+        ...store.listMedia({ type: MediaType.AUDIOBOOK }),
+      ])
+    : []
+
+  const cards = shown.map((item) => {
+    const book = isBook(item)
+    const local = item.local?.id ? store.getMedia(item.local.id) : null
     const active = local
       ? store.listRequestsForMedia(local.id).filter((request) => request.status === 1 || request.status === 2)
       : []
+    const state = local && book ? bookState(local, shelf) : null
+    const status = state?.status ?? local?.status
 
-    const preview = previewAttrs({
-      mediaType: item.mediaType,
-      tmdbId: item.tmdbId,
-      title: item.title,
-      meta: `${item.mediaType === 'tv' ? 'Series' : 'Film'}${
-        item.releaseDate ? ` · ${item.releaseDate.slice(0, 4)}` : ''
-      }${local?.status === MediaStatus.AVAILABLE ? ' · In library' : ''}`,
-      posterPath: item.posterPath ?? local?.posterPath ?? null,
-    })
+    const year = item.releaseDate ? item.releaseDate.slice(0, 4) : ''
+    const meta = `${book ? (item.mediaType === MediaType.AUDIOBOOK ? 'Audiobook' : 'Ebook') : item.mediaType === 'tv' ? 'Series' : 'Film'}${
+      year ? ` · ${year}` : ''
+    }${status === MediaStatus.AVAILABLE ? ' · In library' : ''}`
+
+    // A book has no TMDB page, so it opens its own shelf row; a film without a
+    // local row still has the TMDB-backed title page.
+    const href = local ? `/media/${local.id}` : book ? null : `/title/${item.mediaType}/${item.tmdbId}`
+    const preview = book
+      ? ''
+      : previewAttrs({
+          mediaType: item.mediaType,
+          tmdbId: item.tmdbId,
+          title: item.title,
+          meta,
+          posterPath: item.posterPath ?? local?.posterPath ?? null,
+        })
 
     return `<div class="watch-row">
-      ${poster({ ...item, id: item.tmdbId, title: item.title })}
+      ${poster({ ...(local ?? {}), title: item.title, posterPath: item.posterPath ?? local?.posterPath ?? null })}
       <div class="watch-body">
-        <a class="media-title" href="${local ? `/media/${local.id}` : `/title/${item.mediaType}/${item.tmdbId}`}"${preview}>${escapeHtml(item.title)}</a>
-        <p class="media-meta">${item.mediaType === 'tv' ? 'Series' : 'Movie'}${
-          item.releaseDate ? ` · ${escapeHtml(item.releaseDate.slice(0, 4))}` : ''
-        }</p>
+        ${
+          href
+            ? `<a class="media-title" href="${href}"${preview}>${escapeHtml(item.title)}</a>`
+            : `<span class="media-title">${escapeHtml(item.title)}</span>`
+        }
+        <p class="media-meta">${escapeHtml(meta)}</p>
         <div class="media-actions">${requestAction(
           item,
-          local ? { ...local, activeRequests: Math.max(local.activeRequests ?? 0, active.length) } : null,
+          local
+            ? {
+                ...local,
+                status,
+                activeRequests: Math.max(local.activeRequests ?? 0, active.length, state?.active ?? 0),
+              }
+            : null,
           '/watchlist'
         )}</div>
       </div>
       <form method="post" action="/watchlist/toggle">
-        <input type="hidden" name="tmdbId" value="${escapeHtml(item.tmdbId)}" />
+        <input type="hidden" name="tmdbId" value="${escapeHtml(String(item.tmdbId))}" />
         <input type="hidden" name="mediaType" value="${escapeHtml(item.mediaType)}" />
         <input type="hidden" name="title" value="${escapeHtml(item.title)}" />
-        <input type="hidden" name="returnTo" value="/watchlist" />
+        <input type="hidden" name="returnTo" value="/watchlist${type === 'all' ? '' : `?type=${type}`}" />
         <button class="btn btn-sm btn-ghost" type="submit">Remove</button>
       </form>
     </div>`
   })
+
+  const tab = (label, value) =>
+    `<a class="watch-tab${type === value ? ' is-active' : ''}" href="/watchlist${
+      value === 'all' ? '' : `?type=${value}`
+    }">${label}</a>`
 
   return `<div class="page-head">
       <div>
@@ -1850,10 +2665,17 @@ function watchlistBody({ items, notice, error }) {
       </div>
     </div>
     ${alert({ notice, error })}
+    <div class="watch-tabs">${tab('All', 'all')}${tab('Media', 'media')}${tab('Books', 'books')}</div>
     ${
       cards.length
         ? `<div class="watch-list">${cards.join('')}</div>`
-        : '<p class="empty">Nothing saved yet. Open a title and press <strong>Save to watchlist</strong>.</p>'
+        : `<p class="empty">${
+            type === 'books'
+              ? 'No books saved yet. Open a book and press <strong>Save to watchlist</strong>.'
+              : type === 'media'
+                ? 'No films or series saved yet.'
+                : 'Nothing saved yet. Open a title and press <strong>Save to watchlist</strong>.'
+          }</p>`
     }`
 }
 
@@ -1965,17 +2787,29 @@ function activityBody({ user, canManage, retry, queue, maxAttempts, notice, erro
 }
 
 function calendarChip(item) {
-  const kind = item.mediaType === MediaType.TV ? 'Series' : 'Film'
+  const isBook = item.mediaType === MediaType.BOOK || item.mediaType === MediaType.AUDIOBOOK
+  const kind =
+    item.mediaType === MediaType.TV
+      ? 'Series'
+      : item.mediaType === MediaType.AUDIOBOOK
+        ? 'Audiobook'
+        : isBook
+          ? 'Book'
+          : 'Film'
   const href = item.localId ? `/media/${item.localId}` : `/title/${item.mediaType}/${item.tmdbId}`
-  const preview = previewAttrs({
-    mediaType: item.mediaType,
-    tmdbId: item.tmdbId,
-    title: item.title,
-    meta: `${kind}${item.inLibrary ? ' · In library' : ' · Requested'}`,
-    posterPath: item.posterPath ?? null,
-  })
+  // Books are not on TMDB, so a hover card would look up the wrong title.
+  const preview = isBook
+    ? ''
+    : previewAttrs({
+        mediaType: item.mediaType,
+        tmdbId: item.tmdbId,
+        title: item.title,
+        meta: `${kind}${item.inLibrary ? ' · In library' : ' · Requested'}`,
+        posterPath: item.posterPath ?? null,
+      })
+  const state = item.inLibrary ? ' · In library' : item.requested ? ' · Requested' : isBook ? ' · Not in library' : ' · Requested'
 
-  return `<a class="cal-item cal-item-${item.mediaType === MediaType.TV ? 'tv' : 'movie'}${
+  return `<a class="cal-item cal-item-${isBook ? 'book' : item.mediaType === MediaType.TV ? 'tv' : 'movie'}${
     item.inLibrary ? ' is-library' : ''
   }" href="${href}"${preview} title="${escapeHtml(`${item.title} · ${kind}`)}">${escapeHtml(item.title)}</a>`
 }
@@ -1993,8 +2827,11 @@ function calendarScope() {
       .listRequestsForMedia(media.id)
       .some((request) => request.status === 1 || request.status === 2 || request.status === 5)
     const available = media.status === MediaStatus.AVAILABLE
-    if (!available && !requested) continue
-    scope.set(`${media.mediaType}:${media.tmdbId}`, { localId: media.id, inLibrary: available })
+    // Books carry their own release date, so a book that is not out yet still
+    // belongs on the month it arrives, whether or not anyone asked for it.
+    const isBook = media.mediaType === MediaType.BOOK || media.mediaType === MediaType.AUDIOBOOK
+    if (!available && !requested && !isBook) continue
+    scope.set(`${media.mediaType}:${media.tmdbId}`, { localId: media.id, inLibrary: available, requested })
   }
 
   return scope
@@ -2091,12 +2928,12 @@ function calendarBody({ items, month, notice, error }) {
             </li>`
         )
         .join('')}</ol>`
-    : '<ol class="cal-agenda"><li class="cal-agenda-empty muted">Nothing releases this month, and nothing in your library or requests is due.</li></ol>'
+    : '<ol class="cal-agenda"><li class="cal-agenda-empty muted">Nothing releases this month, and nothing in your library, requests or book shelf is due.</li></ol>'
 
   return `<div class="page-head">
       <div>
         <h1>Calendar</h1>
-        <p class="muted">${count} release(s) in ${escapeHtml(monthName(month.key))} — everything in your library and everything you have asked for.</p>
+        <p class="muted">${count} release(s) in ${escapeHtml(monthName(month.key))} — your library, your requests, and every book on the shelf.</p>
       </div>
       <div class="cal-nav">
         <a class="btn btn-sm btn-ghost" href="/calendar?month=${shiftMonth(month.key, -1)}">← ${escapeHtml(
@@ -2557,9 +3394,18 @@ export function registerPageRoutes(router) {
     }
 
     if (!filtered) {
-      items = getCatalog({ type: requestedType, query, userId: user.id }).map((item) => ({ item, local: item }))
+      const local = getCatalog({ type: requestedType, query, userId: user.id })
+      // Discover is films and series. A book has its own page and a book field
+      // must never reach the film grid, even when the local catalog is the
+      // source because TMDB is not configured.
+      items = (requestedType === 'all'
+        ? local.filter((item) => item.mediaType === MediaType.MOVIE || item.mediaType === MediaType.TV)
+        : local
+      ).map((item) => ({ item, local: item }))
 
-      if (configured) {
+      // Books have no TMDB feed: their list is the Readarr shelf, already in
+      // the local catalog above.
+      if (configured && requestedType !== MediaType.BOOK && requestedType !== MediaType.AUDIOBOOK) {
         try {
           const found = query
             ? await searchPage(query, requestedType, page)
@@ -2615,6 +3461,123 @@ export function registerPageRoutes(router) {
     })
   })
 
+  // The book shelf: Readarr's library plus the Google Books catalogue. It has
+  // its own page because Discover is a TMDB feed and books are not on TMDB.
+  router.get('/books', async ({ req, res, url }) => {
+    const user = pageUser(req, res, '/books')
+    if (!user) return
+
+    const readarr = serviceSummary('readarr')
+    const shelfarr = serviceSummary('shelfarr')
+    const catalog = bookCatalogConfigured()
+    const filters = bookFilters(url)
+    const page = pageNumber(url.searchParams.get('page'))
+
+    // No Readarr needed: Google Books and Apple Books fill the shelf. A
+    // catalogue that cannot answer still leaves the shelf readable.
+    let catalogError = null
+    let fresh = new Set()
+    if (catalog) {
+      const result = await importBookCatalog({ query: filters.q, pages: filters.pages })
+      catalogError = result.errors[0] ?? null
+      fresh = new Set(result.ids ?? [])
+    }
+
+    const all = mergeBookShelf([
+      ...getCatalog({ type: MediaType.BOOK, userId: user.id }),
+      ...getCatalog({ type: MediaType.AUDIOBOOK, userId: user.id }),
+    ])
+    const scoped = filters.type === 'all' ? all : all.filter((item) => item.mediaType === filters.type)
+    // Recommendations follow the authors this account already asked for.
+    const shelf = filters.section === 'recommendations' ? recommendBooks(scoped, user.id) : scoped
+    const filtered = filterBooks(shelf, filters, fresh)
+    // Two rows of covers fill the window: the grid asks for twelve, and the
+    // pager moves through the rest.
+    const totalPages = Math.max(1, Math.ceil(filtered.length / BOOK_PER_PAGE))
+    const currentPage = Math.min(page, totalPages)
+    const genres = [...new Set(scoped.flatMap((item) => item.genres ?? []))].sort((left, right) =>
+      left.localeCompare(right)
+    )
+
+    render(res, 200, {
+      title: filters.section === 'recommendations' ? 'Book recommendations' : 'Books',
+      user,
+      active: 'books',
+      body: layoutWithNav(
+        booksNav(filters),
+        booksBody({
+          items: filtered.slice((currentPage - 1) * BOOK_PER_PAGE, currentPage * BOOK_PER_PAGE),
+          filters,
+          page: currentPage,
+          totalPages,
+          enabled: readarr.enabled || shelfarr.enabled,
+          configured: (readarr.enabled && readarr.configured) || (shelfarr.enabled && shelfarr.configured),
+          catalog,
+          error: catalogError,
+        }),
+        booksRail(filters, genres)
+      ),
+    })
+  })
+
+  // An author page: every book of one author on the shelf, filled from the
+  // catalogue when the shelf does not hold them yet.
+  router.get('/books/author', async ({ req, res, url }) => {
+    const user = pageUser(req, res, '/books')
+    if (!user) return
+
+    const name = String(url.searchParams.get('name') ?? '').trim().slice(0, 120)
+    if (!name) return redirect(res, '/books')
+
+    if (bookCatalogConfigured()) {
+      await importBookCatalog({ query: `inauthor:"${name}"`, pages: 2 }).catch(() => null)
+    }
+
+    const shelf = mergeBookShelf([
+      ...getCatalog({ type: MediaType.BOOK, userId: user.id }),
+      ...getCatalog({ type: MediaType.AUDIOBOOK, userId: user.id }),
+    ])
+    const wanted = name.toLowerCase()
+    const books = shelf
+      .filter((item) =>
+        String(item.author ?? '')
+          .split(',')
+          .some((author) => author.trim().toLowerCase() === wanted)
+      )
+      .sort((left, right) => String(right.releaseDate ?? '').localeCompare(String(left.releaseDate ?? '')))
+
+    const page = pageNumber(url.searchParams.get('page'))
+    const totalPages = Math.max(1, Math.ceil(books.length / BOOK_PER_PAGE))
+    const currentPage = Math.min(page, totalPages)
+
+    render(res, 200, {
+      title: name,
+      user,
+      active: 'books',
+      body: `<div class="books-page">
+        <a class="back" href="/books">← Back to books</a>
+        <div class="page-head"><h1>${escapeHtml(name)}</h1></div>
+        ${
+          books.length
+            ? `<div class="books-grid">${books
+                .slice((currentPage - 1) * BOOK_PER_PAGE, currentPage * BOOK_PER_PAGE)
+                .map((item) =>
+                  mediaCard(item, { returnTo: `/books/author?name=${encodeURIComponent(name)}`, local: item })
+                )
+                .join('')}</div>`
+            : '<p class="empty">No books by this author on the shelf yet.</p>'
+        }
+        ${pagination({
+          page: currentPage,
+          totalPages,
+          basePath: '/books/author',
+          params: { name },
+          center: true,
+        })}
+      </div>`,
+    })
+  })
+
   // Suggestions for the Discover box. The form still submits normally, so a
   // failure here just means no dropdown.
   // The live half of the brand search: a network or studio the hand-written
@@ -2651,12 +3614,33 @@ export function registerPageRoutes(router) {
       return
     }
 
+    const bookType = type === MediaType.BOOK || type === MediaType.AUDIOBOOK
+    if (bookCatalogConfigured() && (bookType || type === 'all')) {
+      await importBookCatalog({ query }).catch(() => {})
+    }
+
     let found = []
-    if (tmdbConfigured()) {
+    if (bookType) {
+      found = getCatalog({ type, query, userId: user.id })
+    } else if (tmdbConfigured()) {
       try {
         found = await searchTmdb(query, type)
       } catch {
         found = []
+      }
+      if (type === 'all') {
+        const books = [
+          ...getCatalog({ type: MediaType.BOOK, query, userId: user.id }),
+          ...getCatalog({ type: MediaType.AUDIOBOOK, query, userId: user.id }),
+        ]
+        const seen = new Set(found.map((item) => `${item.mediaType}:${item.tmdbId}`))
+        for (const book of books) {
+          const key = `${book.mediaType}:${book.tmdbId}`
+          if (!seen.has(key)) {
+            seen.add(key)
+            found.push(book)
+          }
+        }
       }
     }
     if (!found.length) found = getCatalog({ type, query, userId: user.id })
@@ -2668,7 +3652,15 @@ export function registerPageRoutes(router) {
         title: item.title,
         href: local ? `/media/${local.id}` : `/title/${item.mediaType}/${item.tmdbId}`,
         posterPath: local?.posterPath ?? item.posterPath ?? null,
-        meta: `${item.mediaType === MediaType.TV ? 'Series' : 'Movie'}${year ? ` · ${year}` : ''}`,
+        meta: `${
+          item.mediaType === MediaType.TV
+            ? 'Series'
+            : item.mediaType === MediaType.BOOK
+              ? 'Book'
+              : item.mediaType === MediaType.AUDIOBOOK
+                ? 'Audiobook'
+                : 'Movie'
+        }${year ? ` · ${year}` : ''}`,
         available: local?.status === MediaStatus.AVAILABLE,
       }
     })
@@ -2752,7 +3744,7 @@ export function registerPageRoutes(router) {
         body: `<a class="back" href="/">← Back to discover</a>
           <h1>Person</h1>
           <p class="muted">This page is built from TMDB metadata. Add an API key under
-            <a class="inline-link" href="/settings?tab=integrations">Settings → Integrations</a>.</p>`,
+            <a class="inline-link" href="/settings?tab=general">Settings → General</a>.</p>`,
       })
     }
 
@@ -2806,6 +3798,30 @@ export function registerPageRoutes(router) {
 
     try {
       const media = getMediaDetail(Number(params.id), user.id)
+
+      // A book has no TMDB page, Plex match or collection. Its own page shows
+      // what Readarr or the catalogue knows, and the one action that fits it.
+      if (media.mediaType === MediaType.BOOK || media.mediaType === MediaType.AUDIOBOOK) {
+        // The series search fills the shelf with the whole run first, so the
+        // block under the book lists every volume, not only the rows an
+        // earlier Browse page happened to import.
+        const { seriesName, related, shelf } = await loadBookSeries(media, user.id)
+        return render(res, 200, {
+          title: media.title,
+          user,
+          active: 'books',
+          body: bookDetailBody({
+            user,
+            media,
+            seriesName,
+            related,
+            shelf,
+            notice: url.searchParams.get('notice'),
+            error: url.searchParams.get('err'),
+          }),
+        })
+      }
+
       const details = await loadTitleDetails(media.mediaType, media.tmdbId)
       const streaming = await serviceLinks({ tmdbId: media.tmdbId, title: media.title })
       const kind = media.mediaType === MediaType.MOVIE ? 'radarr' : 'sonarr'
@@ -2909,6 +3925,52 @@ export function registerPageRoutes(router) {
     }
   })
 
+  // A series page asks for several volumes at once: the ticked ones, or the
+  // whole run. Every book still files its own request, so permissions and the
+  // request quota apply to each one.
+  router.post('/books/series/request', async ({ req, res }) => {
+    const user = requireUser(req)
+    const body = await readBody(req)
+    const returnTo = safeReturn(body.returnTo, '/books')
+    const source = Number(body.seriesId)
+
+    try {
+      let ids = [].concat(body.ids ?? []).map(Number).filter((id) => Number.isInteger(id) && id > 0)
+
+      if (body.all === '1') {
+        const media = Number.isInteger(source) ? getMediaDetail(source, user.id) : null
+        if (!media) throw new HttpError(400, 'Unknown book')
+        const { related } = await loadBookSeries(media, user.id)
+        // Only the collection on screen: a 2026 reprint asks for its own set.
+        ids = bookCollection(media, related)
+          .filter((book) => book.id !== media.id && !bookOnShelf(book))
+          .map((book) => book.id)
+      }
+
+      ids = [...new Set(ids)]
+      if (!ids.length) throw new HttpError(400, 'Choose at least one book')
+
+      let sent = 0
+      let lastError = null
+      for (const mediaId of ids) {
+        try {
+          await requestMedia({ mediaId, userId: user.id })
+          sent += 1
+        } catch (error) {
+          lastError = error
+        }
+      }
+
+      if (!sent) throw lastError ?? new HttpError(400, 'No request was filed')
+      redirect(
+        res,
+        withMessage(returnTo, 'notice', `${sent} of ${ids.length} book${ids.length === 1 ? '' : 's'} requested`)
+      )
+    } catch (error) {
+      failure(res, returnTo, error)
+    }
+  })
+
   router.post('/media/import', async ({ req, res }) => {
     const user = requireUser(req)
     const body = await readBody(req)
@@ -2999,9 +4061,12 @@ export function registerPageRoutes(router) {
     const returnTo = safeReturn(body.returnTo, '/watchlist')
 
     const tmdbId = Number(body.tmdbId)
-    const mediaType = body.mediaType === MediaType.TV ? MediaType.TV : MediaType.MOVIE
+    // Books keep a negative catalogue id, so zero is the only bad value here.
+    const mediaType = [MediaType.MOVIE, MediaType.TV, MediaType.BOOK, MediaType.AUDIOBOOK].includes(body.mediaType)
+      ? body.mediaType
+      : MediaType.MOVIE
 
-    if (!Number.isInteger(tmdbId) || tmdbId <= 0) {
+    if (!Number.isInteger(tmdbId) || tmdbId === 0) {
       return redirect(res, withMessage(returnTo, 'err', 'Unknown title'))
     }
 
@@ -3023,12 +4088,16 @@ export function registerPageRoutes(router) {
     const user = pageUser(req, res)
     if (!user) return
 
+    const requested = url.searchParams.get('type')
+    const type = requested === 'media' || requested === 'books' ? requested : 'all'
+
     render(res, 200, {
       title: 'Watchlist',
       user,
       active: 'watchlist',
       body: watchlistBody({
         items: store.listWatchlist(user.id),
+        type,
         notice: url.searchParams.get('notice'),
         error: url.searchParams.get('err'),
       }),
@@ -3076,7 +4145,8 @@ export function registerPageRoutes(router) {
   // nothing else, whereas an API token in the same place exposes the account.
   // A header still works, for anything that can send one.
   // Installed to a home screen, the app should not open as a bookmark with a
-  // URL bar. No service worker: nothing is cached, so nothing can go stale.
+  // URL bar. The worker has no fetch handler: nothing is cached, so nothing can
+  // go stale; it exists to show push notifications.
   router.get('/manifest.webmanifest', ({ res }) => {
     const name = appName()
     const manifest = {
@@ -3088,9 +4158,12 @@ export function registerPageRoutes(router) {
       display: 'standalone',
       background_color: '#0c0e14',
       theme_color: '#0c0e14',
+      // Chrome only offers the install prompt when the manifest names both a
+      // 192px and a 512px icon. The 192 was the only size, so Add to Home
+      // Screen never appeared.
       icons: [
         { src: '/favicon-midnight.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: '/favicon-midnight.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+        { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
       ],
     }
     const body = Buffer.from(JSON.stringify(manifest))
@@ -3108,7 +4181,7 @@ export function registerPageRoutes(router) {
 
     if (!user) {
       res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
-      return res.end('A calendar token is required: Account → API tokens → Create calendar link.')
+      return res.end('A calendar token is required: Settings → General → Your API tokens → Create calendar link.')
     }
 
     let items = []
@@ -3125,7 +4198,22 @@ export function registerPageRoutes(router) {
     const followed = items
       .filter((item) => scope.has(`${item.mediaType}:${item.tmdbId}`))
       .map((item) => ({ ...item, ...scope.get(`${item.mediaType}:${item.tmdbId}`) }))
-    const body = buildReleaseCalendar({ appName: appName(), items: [...watchlist, ...followed] })
+
+    // TMDB never lists a book. The shelf's own release dates fill the window.
+    const first = new Date().toISOString().slice(0, 10)
+    const last = new Date(Date.now() + 120 * 86_400_000).toISOString().slice(0, 10)
+    const local = [...scope.values()]
+      .map((entry) => {
+        const media = store.getMedia(entry.localId)
+        return media ? { ...media, ...entry } : null
+      })
+      .filter((media) => {
+        if (!media?.releaseDate) return false
+        const day = String(media.releaseDate).slice(0, 10)
+        return day >= first && day <= last
+      })
+
+    const body = buildReleaseCalendar({ appName: appName(), items: [...watchlist, ...followed, ...local] })
 
     res.writeHead(200, {
       'content-type': 'text/calendar; charset=utf-8',
@@ -3285,7 +4373,7 @@ export function registerPageRoutes(router) {
       const request = await approveRequest(Number(params.id), actor)
       const message =
         request.status === 4
-          ? `Dispatch failed: ${request.note ?? 'see the request note'}`
+          ? String(request.note ?? 'Dispatch failed: see the request note')
           : 'Request approved'
       redirect(res, withMessage('/requests', request.status === 4 ? 'err' : 'notice', message))
     } catch (error) {
@@ -3348,15 +4436,22 @@ export function registerPageRoutes(router) {
     redirect(res, withMessage('/notifications', 'notice', 'All notifications marked read'))
   })
 
-  // Clearing is the bell menu's own action, so it works as a plain form post and
-  // needs no script to empty the panel.
+    // Clearing is the bell menu's own action, so it works as a plain form post and
+  // needs no script to empty the panel. It returns to the page the bell was on:
+  // emptying a list is not a reason to leave the shelf you were reading.
   router.post('/notifications/clear', ({ req, res }) => {
     const user = requireUser(req)
-    const removed = store.clearNotifications(user.id)
-    redirect(
-      res,
-      withMessage('/notifications', 'notice', removed === 1 ? 'Notification cleared' : `${removed} notifications cleared`)
-    )
+    store.clearNotifications(user.id)
+
+    let back = '/'
+    try {
+      const referer = new URL(String(req.headers.referer ?? ''))
+      if (referer.pathname.startsWith('/')) back = `${referer.pathname}${referer.search}`
+    } catch {
+      // No referer, or one that is not a URL: the Discover page is a safe home.
+    }
+
+    redirect(res, back)
   })
 
   router.get('/account', ({ req, res, url }) => {
@@ -3396,7 +4491,7 @@ export function registerPageRoutes(router) {
 
     // Shown once, on the response to the creation itself, so it never appears
     // in a redirect URL or a log line.
-    renderSettings(res, actor, { tab: 'tokens', newToken: token, newTokenScope: scope, notice: 'Token created' })
+    renderSettings(res, actor, { tab: 'general', newToken: token, newTokenScope: scope, notice: 'Token created' })
   })
 
   router.post('/settings/tokens/:id/delete', ({ req, res, params }) => {
@@ -3406,7 +4501,7 @@ export function registerPageRoutes(router) {
 
     redirect(
       res,
-      withMessage('/settings?tab=tokens', removed ? 'notice' : 'err', removed ? 'Token revoked' : 'Token not found')
+      withMessage('/settings?tab=general', removed ? 'notice' : 'err', removed ? 'Token revoked' : 'Token not found')
     )
   })
 
@@ -3616,20 +4711,23 @@ export function registerPageRoutes(router) {
 
   router.post('/settings/test/:kind', async ({ req, res, params }) => {
     const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
+    const body = await readBody(req)
+    // The Books panel tests whichever app its form picked.
+    const kind = params.kind === 'book' ? bookAppFromBody(body) : params.kind
 
-    if (!['sonarr', 'radarr', 'plex', 'mail'].includes(params.kind)) {
+    if (!['sonarr', 'radarr', 'readarr', 'shelfarr', 'plex', 'mail', 'googlebooks'].includes(kind)) {
       return redirect(res, withMessage('/settings', 'err', 'Unknown service'))
     }
 
     try {
-      updateSettings(settingsFromBody(await readBody(req)), actor)
-      if (params.kind === 'plex') forgetPlex()
-      else if (params.kind !== 'mail') forgetServiceOptions(params.kind)
+      updateSettings(settingsFromBody(body), actor)
+      if (kind === 'plex') forgetPlex()
+      else if (kind !== 'mail') forgetServiceOptions(kind)
     } catch (error) {
       return failure(res, '/settings', error)
     }
 
-    if (params.kind === 'mail') {
+    if (kind === 'mail') {
       const settings = store.getSettings()
       const body = {
         user: actor,
@@ -3658,7 +4756,7 @@ export function registerPageRoutes(router) {
       }
     }
 
-    if (params.kind === 'plex') {
+    if (kind === 'plex') {
       const plexResult = await testPlexConnection()
 
       return render(res, 200, {
@@ -3678,13 +4776,55 @@ export function registerPageRoutes(router) {
       })
     }
 
-    const result = await testServiceConnection(params.kind)
+    // Shelfarr has no /system/status either; the token is tested on the list
+    // of requests it can see.
+    if (kind === 'shelfarr') {
+      const shelfarrResult = await testShelfarrConnection()
+      return render(res, 200, {
+        title: 'Settings',
+        user: actor,
+        active: 'settings',
+        body: settingsBody({
+          user: actor,
+          settings: store.getSettings(),
+          users: store.listUsers(),
+          audit: store.listAudit(30),
+          options: await loadOptionsForPage(),
+          tab: 'integrations',
+          notice: shelfarrResult.ok ? shelfarrResult.detail : null,
+          error: shelfarrResult.ok ? null : shelfarrResult.error,
+        }),
+      })
+    }
+
+    // The Google Books key is tested on its own: there is no /system/status.
+    if (kind === 'googlebooks') {
+      const catalogResult = await testBookCatalog()
+      return render(res, 200, {
+        title: 'Settings',
+        user: actor,
+        active: 'settings',
+        body: settingsBody({
+          user: actor,
+          settings: store.getSettings(),
+          users: store.listUsers(),
+          audit: store.listAudit(30),
+          options: await loadOptionsForPage(),
+          tokens: store.listApiTokens(actor.id),
+          tab: 'general',
+          notice: catalogResult.ok ? catalogResult.detail : null,
+          error: catalogResult.ok ? null : catalogResult.error,
+        }),
+      })
+    }
+
+    const result = await testServiceConnection(kind)
 
     // A working connection means the folders and profiles can be pulled in the
     // same click, instead of asking for a second "load" round trip.
-    const options = result.ok ? await loadOptionsForPage({ fresh: true, kinds: [params.kind] }) : {}
-    const loaded = options[params.kind] ?? null
-    if (loaded) applyFirstServiceDefaults(params.kind, loaded, actor)
+    const options = result.ok ? await loadOptionsForPage({ fresh: true, kinds: [kind] }) : {}
+    const loaded = options[kind] ?? null
+    if (loaded) applyFirstServiceDefaults(kind, loaded, actor)
 
     const loadedDetail = loaded
       ? ` · ${loaded.rootFolders.length} root folder(s) and ${loaded.qualityProfiles.length} profile(s) loaded`
@@ -3709,12 +4849,12 @@ export function registerPageRoutes(router) {
 
   router.post('/settings/options/:kind', async ({ req, res, params }) => {
     const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
+    const body = await readBody(req)
+    const kind = params.kind === 'book' ? bookAppFromBody(body) : params.kind
 
-    if (!['sonarr', 'radarr'].includes(params.kind)) {
+    if (!['sonarr', 'radarr', 'readarr', 'shelfarr'].includes(kind)) {
       return redirect(res, withMessage('/settings', 'err', 'Unknown service'))
     }
-
-    const body = await readBody(req)
 
     try {
       updateSettings(settingsFromBody(body), actor)
@@ -3722,11 +4862,29 @@ export function registerPageRoutes(router) {
       return failure(res, '/settings', error)
     }
 
+    if (kind === 'shelfarr') {
+      return render(res, 200, {
+        title: 'Settings',
+        user: actor,
+        active: 'settings',
+        body: settingsBody({
+          user: actor,
+          settings: store.getSettings(),
+          users: store.listUsers(),
+          audit: store.listAudit(30),
+          options: null,
+          tab: 'integrations',
+          notice: 'Shelfarr keeps its own folders, so there is nothing to load.',
+          error: null,
+        }),
+      })
+    }
+
     try {
-      forgetServiceOptions(params.kind)
-      const loaded = await loadServiceOptions(params.kind, { fresh: true })
-      const options = { [params.kind]: loaded }
-      applyFirstServiceDefaults(params.kind, loaded, actor)
+      forgetServiceOptions(kind)
+      const loaded = await loadServiceOptions(kind, { fresh: true })
+      const options = { [kind]: loaded }
+      applyFirstServiceDefaults(kind, loaded, actor)
       render(res, 200, {
         title: 'Settings',
         user: actor,
@@ -3764,7 +4922,7 @@ export function registerPageRoutes(router) {
   router.post('/settings/profiles/:kind/add', async ({ req, res, params }) => {
     const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
 
-    if (!['sonarr', 'radarr'].includes(params.kind)) {
+    if (!['sonarr', 'radarr', 'readarr'].includes(params.kind)) {
       return redirect(res, withMessage('/settings?tab=integrations', 'err', 'Unknown service'))
     }
 
@@ -3793,7 +4951,7 @@ export function registerPageRoutes(router) {
   router.post('/settings/profiles/:kind/edit', async ({ req, res, params }) => {
     const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
 
-    if (!['sonarr', 'radarr'].includes(params.kind)) {
+    if (!['sonarr', 'radarr', 'readarr'].includes(params.kind)) {
       return redirect(res, withMessage('/settings?tab=integrations', 'err', 'Unknown service'))
     }
 
@@ -3823,7 +4981,7 @@ export function registerPageRoutes(router) {
   router.post('/settings/profiles/:kind/default', async ({ req, res, params }) => {
     const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
 
-    if (!['sonarr', 'radarr'].includes(params.kind)) {
+    if (!['sonarr', 'radarr', 'readarr'].includes(params.kind)) {
       return redirect(res, withMessage('/settings?tab=integrations', 'err', 'Unknown service'))
     }
 
@@ -3840,7 +4998,7 @@ export function registerPageRoutes(router) {
   router.post('/settings/profiles/:kind/delete', async ({ req, res, params }) => {
     const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
 
-    if (!['sonarr', 'radarr'].includes(params.kind)) {
+    if (!['sonarr', 'radarr', 'readarr'].includes(params.kind)) {
       return redirect(res, withMessage('/settings?tab=integrations', 'err', 'Unknown service'))
     }
 

@@ -70,7 +70,8 @@ export function buildReleaseCalendar({ appName = 'Discovarr', items = [], genera
     if (seen.has(key)) continue
     seen.add(key)
 
-    const kind = mediaType === 'tv' ? 'Series' : 'Film'
+    const kind =
+      mediaType === 'tv' ? 'Series' : mediaType === 'book' ? 'Book' : mediaType === 'audiobook' ? 'Audiobook' : 'Film'
 
     lines.push(
       'BEGIN:VEVENT',

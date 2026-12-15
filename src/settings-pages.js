@@ -26,7 +26,6 @@ export const SETTINGS_TABS = Object.freeze([
   ['integrations', 'Integrations'],
   ['users', 'Users'],
   ['notifications', 'Notifications'],
-  ['tokens', 'API tokens'],
   ['tasks', 'Tasks'],
   ['logs', 'Logs'],
 ])
@@ -172,6 +171,10 @@ function regionOptions(current) {
 const SERVICE_ICONS = Object.freeze({
   radarr:
     '<svg viewBox="0 0 512 512" width="20" height="20" aria-hidden="true"><g transform="translate(70 21)"><path fill="currentColor" d="m10.3 59.8 3.9 372.4c-31.4 3.9-54.9-11.8-54.9-43.1l-3.9-309.7c0-98 90.2-121.5 145.1-82.3l278.3 160.7c39.2 27.4 47 78.4 27.4 113.7-3.9-27.4-15.7-43.1-39.2-58.8L53.4 36.2C29.9 20.6 10.3 24.5 10.3 59.8"/><path fill="currentColor" d="M-13.2 451.8c23.5 7.8 47 3.9 66.6-7.8l321.5-188.2c19.6 27.4 15.7 54.9-7.8 70.6L96.5 483.2c-39.2 19.6-90.1 0-109.7-31.4"/><path fill="#ffc230" d="M80.9 342 273 232.3 84.8 126.4z"/></g></svg>',
+  readarr:
+    '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H19"/><path d="M8 7h7M8 10h5"/></svg>',
+  googlebooks:
+    '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5C10.3 4.9 8.1 4 5.5 4H3v13h3.4c2.2 0 4.2.8 5.6 2.3 1.4-1.5 3.4-2.3 5.6-2.3H21V4h-2.5C15.9 4 13.7 4.9 12 6.5Z"/><path d="M12 6.5V21"/></svg>',
   sonarr:
     '<svg viewBox="0 0 512 512" width="20" height="20" aria-hidden="true"><path fill="#eee" d="M511.8 256c0 70.4-24.9 130.8-74.6 181.1-1.7 2-3.5 3.8-5.5 5.4-8.2 8-16.8 15.3-26 21.8Q341.05 512 256.3 512c-56.6 0-106.3-15.9-149.2-47.7-11.3-8-22-17.1-31.9-27.3C36.5 398.7 12.8 354 4 303.2c-1.7-9.9-2.9-20-3.4-30.2-.2-5.7-.4-11.3-.4-17 0-6 .1-11.7.4-17.1 0-.6.2-1.1.5-1.7 3.7-62.8 28.4-117 74.1-162.8C125.5 24.8 185.8 0 256.2 0c70.7 0 131 24.8 180.9 74.5q74.7 75.9 74.7 181.5"/><path fill="#3a3f51" d="m459.7 100.3-52.9 52.9c-30.9 30.9-33.6 57.8-33.6 105.3 0 42.3 6.7 81.1 38.2 112.6 23 23 44.9 44.7 44.9 44.7-5.9 7.2-12.3 14.3-19.1 21.2-1.7 2-3.5 3.8-5.5 5.4-6 5.9-12.2 11.4-18.6 16.4l-41.4-41.4C334.9 380.6 305.6 377 257 377c-46.7 0-78.4 4.3-112.6 38.5-20.4 20.4-43.8 43.9-43.8 43.9-8.9-6.8-17.3-14.2-25.3-22.4-6.6-6.6-12.8-13.4-18.5-20.3 0 0 23.1-23.2 45.2-45.3 32.7-32.7 38-70.6 38-113 0-41.3-6.8-79.8-36.8-109.9C82.2 127.7 53.3 99 53.3 99c6.7-8.5 14-16.7 21.8-24.5 6.9-6.8 14-13.1 21.2-19l48 48c30.7 30.7 70 38.6 112.4 38.6 43.6 0 82.8-8.4 114.7-40.4C391 82.1 417 56.3 417 56.3c6.8 5.6 13.5 11.6 20.1 18.2 8.3 8.3 15.8 16.9 22.6 25.8"/><path fill="#0cf" d="M186 269.1c-.5-2.8-.8-5.5-.9-8.4-.1-1.6-.1-3.1-.1-4.7 0-1.7 0-3.2.1-4.7 0-.2 0-.3.1-.5 1-17.4 7.9-32.4 20.5-45.1 13.9-13.8 30.6-20.7 50.2-20.7s36.3 6.9 50.2 20.7c13.8 14 20.7 30.8 20.7 50.3s-6.9 36.2-20.7 50.2c-.5.5-1 1.1-1.5 1.5q-3.45 3.3-7.2 6-18 13.2-41.4 13.2c-23.4 0-29.4-4.4-41.3-13.2-3.1-2.2-6.1-4.7-8.9-7.6-10.8-10.6-17.3-22.9-19.8-37"/></svg>',
 })
@@ -319,7 +322,7 @@ function servicePanel(kind, label, settings, options) {
   return `<section class="panel service-panel">
     <div class="service-head">
       <span class="service-icon service-icon-${kind}">${serviceIcon(kind)}</span>
-      <h2>${label}</h2>
+      <h2>${escapeHtml(label)}</h2>
       <span class="badge badge-${service.enabled ? 'approved' : 'pending'}">${service.enabled ? 'enabled' : 'disabled'}</span>
     </div>
     <form method="post" action="/settings" class="stack">
@@ -328,7 +331,7 @@ function servicePanel(kind, label, settings, options) {
       <input type="hidden" name="${kind}EnabledSubmitted" value="1" />
       <label class="checkbox">
         <input type="checkbox" name="${kind}Enabled" ${service.enabled ? 'checked' : ''} />
-        <span>Enable ${label} integration</span>
+        <span>Enable ${escapeHtml(label)} integration</span>
       </label>
       <label>Base URL
         <input type="url" name="${kind}Url" value="${escapeHtml(
@@ -347,6 +350,79 @@ function servicePanel(kind, label, settings, options) {
       </div>
     </form>
     ${profileStrip(kind, label, options)}
+  </section>`
+}
+
+/** The app the single Books panel shows: the one that is switched on. */
+function activeBookApp(settings) {
+  const readarr = serviceSummary('readarr')
+  const shelfarr = serviceSummary('shelfarr')
+  // Shelfarr wins when both are on; otherwise the last saved choice shows.
+  if (shelfarr.enabled) return 'shelfarr'
+  if (readarr.enabled) return 'readarr'
+  return settings['books.app'] === 'shelfarr' ? 'shelfarr' : 'readarr'
+}
+
+/** The app a Books form post picked; Readarr when the form says nothing. */
+export function bookAppFromBody(body) {
+  return body.bookApp === 'shelfarr' ? 'shelfarr' : 'readarr'
+}
+
+/**
+ * One Books section for both apps: Readarr or Shelfarr, whichever the
+ * household uses. Only the chosen app is switched on, so a book request always
+ * goes to one place.
+ */
+function booksPanel(settings, options) {
+  const kind = activeBookApp(settings)
+  const service = serviceSummary(kind)
+  const shelfarr = kind === 'shelfarr'
+
+  return `<section class="panel service-panel">
+    <div class="service-head">
+      <span class="service-icon service-icon-readarr">${serviceIcon('readarr')}</span>
+      <h2>Books</h2>
+      <span class="badge badge-${service.enabled ? 'approved' : 'pending'}">${service.enabled ? 'enabled' : 'disabled'}</span>
+    </div>
+    <p class="muted small">Choose the book application you use. Readarr keeps your library and searches for a missing book.
+      Shelfarr searches, downloads the file and imports it itself. For Shelfarr, make an API token under
+      Settings → General → Your API tokens with the <code>search:read,requests:write</code> scope.
+      Google Books fills the shelf without either app.</p>
+    <form method="post" action="/settings" class="stack">
+      <input type="hidden" name="settingsSection" value="integrations" />
+      <input type="hidden" name="settingsTab" value="integrations" />
+      <label>Book application
+        <select name="bookApp">
+          <option value="readarr" ${shelfarr ? '' : 'selected'}>Readarr</option>
+          <option value="shelfarr" ${shelfarr ? 'selected' : ''}>Shelfarr</option>
+        </select>
+      </label>
+      <input type="hidden" name="bookEnabledSubmitted" value="1" />
+      <label class="checkbox">
+        <input type="checkbox" name="bookEnabled" ${service.enabled ? 'checked' : ''} />
+        <span>Enable the book integration</span>
+      </label>
+      <label>Base URL
+        <input type="url" name="bookUrl" value="${escapeHtml(
+          settings[`services.${kind}.url`]
+        )}" placeholder="${shelfarr ? 'http://192.168.1.20:8787' : 'http://192.168.1.20:8788'}" />
+      </label>
+      <label>${shelfarr ? 'API token' : 'API key'}
+        <input type="password" name="bookApiKey" value="${escapeHtml(
+          settings[`services.${kind}.apiKey`]
+        )}" autocomplete="off" placeholder="${shelfarr ? 'shf_…' : ''}" />
+      </label>
+      <div class="request-actions">
+        <button class="btn btn-sm" type="submit">Save</button>
+        ${
+          shelfarr
+            ? ''
+            : '<button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/options/book">Load folders and profiles</button>'
+        }
+        <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/book">Save and test connection</button>
+      </div>
+    </form>
+    ${shelfarr ? '' : profileStrip('readarr', 'Readarr', options)}
   </section>`
 }
 
@@ -465,12 +541,38 @@ export function settingsBody({
         <p class="muted small">Auto-approval is a per-account permission: tick
           <strong>Auto-approve own requests</strong> for someone in the Users tab and their
           requests go straight to Radarr or Sonarr instead of waiting for review.</p>
+        <button class="btn btn-sm" type="submit">Save application</button>
       </fieldset>
+    </form>
+
+    <form method="post" action="/settings" class="stack">
+      <input type="hidden" name="settingsSection" value="general" />
+      <input type="hidden" name="settingsTab" value="general" />
       <fieldset class="panel">
-        <legend>Metadata</legend>
+        <legend>API keys</legend>
         <label>TMDB API key
           <input type="password" name="tmdbApiKey" value="${escapeHtml(settings['tmdb.apiKey'])}" autocomplete="off" placeholder="v3 key or v4 read token" />
         </label>
+        <label>Google Books API key
+          <input type="password" name="googleBooksApiKey" value="${escapeHtml(settings['books.googleApiKey'])}" autocomplete="off" placeholder="AIza…" />
+        </label>
+        <p class="muted small">A Google Books API key fills the Books tab, search and the calendar with books.
+          Audiobooks come from the Apple Books catalogue, because the Google Books API has no audiobook editions.
+          Neither book app is needed for any of it.</p>
+        <div class="request-actions">
+          <button class="btn btn-sm" type="submit">Save API keys</button>
+          <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/googlebooks">Save and test Google Books</button>
+        </div>
+      </fieldset>
+    </form>
+
+    ${tokensPanel({ tokens, newToken, newTokenScope })}
+
+    <form method="post" action="/settings" class="stack">
+      <input type="hidden" name="settingsSection" value="general" />
+      <input type="hidden" name="settingsTab" value="general" />
+      <fieldset class="panel">
+        <legend>Streaming services</legend>
         <label>Where-to-watch region
           <select name="tmdbRegion">${regionOptions(settings['tmdb.region'])}</select>
         </label>
@@ -487,14 +589,14 @@ export function settingsBody({
                     } /><span>${escapeHtml(service.name)}</span></label>`
                   )
                   .join('')}</div>`
-              : '<p class="muted small">Add a TMDB key above and save to list the streaming services in your region.</p>'
+              : '<p class="muted small">Add a TMDB key in API keys above and save to list the streaming services in your region.</p>'
           }
           <p class="muted small">A ticked service gets a ▶ Play button on the titles it carries, and the button opens
             that title on the service. Untick everything to turn the buttons off.</p>
           <input type="hidden" name="tmdbServicesSubmitted" value="1" />
         </div>
+        <button class="btn btn-sm" type="submit">Save streaming services</button>
       </fieldset>
-      <button class="btn" type="submit">Save general settings</button>
     </form>
 
     <section class="panel">
@@ -505,6 +607,7 @@ export function settingsBody({
 
   const integrations = `${servicePanel('radarr', 'Radarr', settings, options)}
     ${servicePanel('sonarr', 'Sonarr', settings, options)}
+    ${booksPanel(settings, options)}
     ${plexPanel(settings)}`
 
   const usersTab = `<h2>Users</h2>
@@ -600,6 +703,14 @@ export function settingsBody({
 
   const diag = diagnosticsSnapshot()
   const cache = cacheStats()
+  const shelfarrDiag = diag.services.shelfarr
+  const shelfarrLine = shelfarrDiag
+    ? shelfarrDiag.enabled
+      ? shelfarrDiag.configured
+        ? 'enabled'
+        : 'enabled, but no URL or token saved'
+      : 'disabled'
+    : 'not configured'
 
   // The play buttons depend on a catalogue that is not TMDB: say so plainly,
   // with its endpoint, its cap and how the last lookup went, so a change on
@@ -768,6 +879,8 @@ export function settingsBody({
           <tr><th>Requests</th><td>${diag.counts.pending} pending · ${diag.counts.approved} approved · ${diag.counts.failed} failed · ${diag.counts.completed} completed · ${diag.counts.declined} declined</td></tr>
           <tr><th>Radarr</th><td>${escapeHtml(serviceLine(diag.services.radarr))}</td></tr>
           <tr><th>Sonarr</th><td>${escapeHtml(serviceLine(diag.services.sonarr))}</td></tr>
+          <tr><th>Readarr</th><td>${escapeHtml(serviceLine(diag.services.readarr))}</td></tr>
+          <tr><th>Shelfarr</th><td>${escapeHtml(shelfarrLine)}</td></tr>
           <tr><th>Last sync</th><td>${diag.sync.lastRun ? escapeHtml(diag.sync.lastRun.replace('T', ' ').slice(0, 19)) : 'never'}${diag.sync.lastError ? ' · last attempt failed' : ''}</td></tr>
           <tr><th>Play links</th><td>${escapeHtml(watchLine)}</td></tr>
         </tbody>
@@ -812,11 +925,9 @@ export function settingsBody({
           ? logs
           : current === 'tasks'
             ? tasks
-            : current === 'tokens'
-              ? tokensPanel({ tokens, newToken, newTokenScope })
-              : current === 'general'
-                ? general
-                : integrations
+            : current === 'general'
+              ? general
+              : integrations
 
   return `<h1>Settings</h1>
     ${alert({ notice, error })}
@@ -869,7 +980,7 @@ export function serviceFromBody(body, kind) {
  * can show dropdowns without the extra "load" round trip. Failures are
  * swallowed: the form then falls back to free-text inputs.
  */
-export async function loadOptionsForPage({ fresh = false, kinds = ['radarr', 'sonarr'] } = {}) {
+export async function loadOptionsForPage({ fresh = false, kinds = ['radarr', 'sonarr', 'readarr'] } = {}) {
   const entries = await Promise.all(
     kinds.map(async (kind) => {
       if (!serviceSummary(kind).configured) return [kind, null]
@@ -904,17 +1015,44 @@ export function applyFirstServiceDefaults(kind, loaded, actor) {
 
 export function settingsFromBody(body) {
   const section = body.settingsSection ?? ''
-  const touchesServices = ['radarr', 'sonarr'].some((kind) =>
-    ['Url', 'ApiKey', 'Enabled', 'EnabledSubmitted', 'RootFolder', 'QualityProfile', 'ProfilesSubmitted'].some(
-      (suffix) => body[`${kind}${suffix}`] !== undefined
+  const touchesServices =
+    ['radarr', 'sonarr', 'readarr', 'shelfarr'].some((kind) =>
+      ['Url', 'ApiKey', 'Enabled', 'EnabledSubmitted', 'RootFolder', 'QualityProfile', 'ProfilesSubmitted'].some(
+        (suffix) => body[`${kind}${suffix}`] !== undefined
+      )
+    ) ||
+    ['bookApp', 'bookUrl', 'bookApiKey', 'bookEnabled', 'bookEnabledSubmitted'].some(
+      (key) => body[key] !== undefined
     )
-  )
 
   const input = {}
 
   if (section === 'integrations' || touchesServices) {
     input.radarr = serviceFromBody(body, 'radarr')
     input.sonarr = serviceFromBody(body, 'sonarr')
+    input.readarr = serviceFromBody(body, 'readarr')
+    input.shelfarr = serviceFromBody(body, 'shelfarr')
+
+    // The single Books panel posts one app and its connection. The other app
+    // keeps its saved URL and key but is switched off, so a book request goes
+    // to one place.
+    if (
+      body.bookApp !== undefined ||
+      body.bookUrl !== undefined ||
+      body.bookApiKey !== undefined ||
+      body.bookEnabledSubmitted !== undefined
+    ) {
+      const kind = bookAppFromBody(body)
+      const other = kind === 'shelfarr' ? 'readarr' : 'shelfarr'
+      input.bookApp = kind
+      input[kind] = { ...input[kind] }
+      if (body.bookUrl !== undefined) input[kind].url = body.bookUrl
+      if (body.bookApiKey !== undefined) input[kind].apiKey = body.bookApiKey
+      if (body.bookEnabledSubmitted !== undefined) {
+        input[kind].enabled = body.bookEnabled !== undefined
+        input[other] = { ...input[other], enabled: false }
+      }
+    }
   }
 
   const generalForm = section === '' || section === 'general' || section === 'integrations'
@@ -926,6 +1064,7 @@ export function settingsFromBody(body) {
     // The hidden flag is what tells "no services ticked" from "another tab's
     // form was posted", so clearing the list is possible.
     if (body.tmdbServicesSubmitted !== undefined) input.tmdbServices = body.tmdbService ?? []
+    if (body.googleBooksApiKey !== undefined) input.googleBooksApiKey = body.googleBooksApiKey
   }
 
   if (

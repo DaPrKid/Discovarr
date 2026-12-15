@@ -42,7 +42,8 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of windows) {
         if (new URL(client.url).origin !== self.location.origin) continue
         await client.focus()
-        if ('navigate' in client && new URL(client.url).pathname !== target) {
+        const here = new URL(client.url)
+        if ('navigate' in client && here.pathname + here.search !== target) {
           try {
             await client.navigate(target)
           } catch (error) {

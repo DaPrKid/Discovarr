@@ -1,10 +1,14 @@
-export const APP_VERSION = '1.2.6'
+export const APP_VERSION = '2.0.0'
 
 // Lifecycle values mirror the enums Seerr uses, so the API and database stay
 // familiar to anyone coming from that codebase.
 export const MediaType = Object.freeze({
   MOVIE: 'movie',
   TV: 'tv',
+  // Books come from a Readarr library, not TMDB. Discovarr mirrors that shelf
+  // and asks Readarr to monitor a missing book; it does not invent metadata.
+  BOOK: 'book',
+  AUDIOBOOK: 'audiobook',
 })
 
 export const MediaRequestStatus = Object.freeze({
@@ -53,6 +57,7 @@ export const Role = Object.freeze({
 export const Permission = Object.freeze({
   REQUEST_MOVIE: 1,
   REQUEST_TV: 2,
+  REQUEST_BOOK: 64,
   AUTO_APPROVE: 4,
   MANAGE_REQUESTS: 8,
   MANAGE_USERS: 16,
@@ -62,13 +67,15 @@ export const Permission = Object.freeze({
 export const PERMISSION_LABELS = Object.freeze({
   [Permission.REQUEST_MOVIE]: 'Request movies',
   [Permission.REQUEST_TV]: 'Request series',
+  [Permission.REQUEST_BOOK]: 'Request books',
   [Permission.AUTO_APPROVE]: 'Auto-approve own requests',
   [Permission.MANAGE_REQUESTS]: 'Approve and decline requests',
   [Permission.MANAGE_USERS]: 'Manage users',
   [Permission.MANAGE_SETTINGS]: 'Change settings',
 })
 
-export const DEFAULT_USER_PERMISSIONS = Permission.REQUEST_MOVIE | Permission.REQUEST_TV
+export const DEFAULT_USER_PERMISSIONS =
+  Permission.REQUEST_MOVIE | Permission.REQUEST_TV | Permission.REQUEST_BOOK
 export const ALL_PERMISSIONS = Object.values(Permission).reduce((all, flag) => all | flag, 0)
 
 // Every persisted setting must appear here: the store rejects unknown keys.
@@ -104,6 +111,32 @@ export const SETTING_DEFAULTS = Object.freeze({
   'services.radarr.qualityProfileName': '',
   'services.radarr.qualityProfiles': '',
   'services.radarr.profiles': '',
+
+  // Readarr holds the book shelf. Discovarr mirrors its /api/v1/book list and
+  // monitors a book there on approval; it never writes its own book metadata.
+  'services.readarr.enabled': 'false',
+  'services.readarr.url': '',
+  'services.readarr.apiKey': '',
+  'services.readarr.rootFolder': '',
+  'services.readarr.qualityProfileId': '',
+  'services.readarr.qualityProfileName': '',
+  'services.readarr.qualityProfiles': '',
+  'services.readarr.profiles': '',
+
+  // Shelfarr runs the book download itself. When it has a URL and an API
+  // token, an approved book request becomes a Shelfarr request instead of a
+  // Readarr monitor change; the Readarr settings above stay for servers that
+  // accept writes.
+  'services.shelfarr.enabled': 'false',
+  'services.shelfarr.url': '',
+  'services.shelfarr.apiKey': '',
+
+  // The book catalogue without Readarr. A Google Books key fills the Books tab
+  // with books and audiobooks; the audiobook half comes from Apple Books,
+  // because the Google Books API does not list audiobook editions.
+  'books.googleApiKey': '',
+  // The app the single Books settings panel shows: 'readarr' or 'shelfarr'.
+  'books.app': 'readarr',
 
   'plex.enabled': 'false',
   'plex.url': '',

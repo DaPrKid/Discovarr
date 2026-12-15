@@ -84,22 +84,13 @@ class DiscovarrClient(
         runCatching { execute("GET", "/login", null).body.contains("/auth/plex") }.getOrDefault(false)
 
     /**
-     * Whether the books half of the app applies at all.
+     * Whether the books shelf applies at all.
      *
-     * Administrators can read `services.readarr.enabled` straight from the
-     * settings API. Everyone else cannot, and needs no special case: if the
-     * server holds no books and no audiobooks, there is nothing to show either
-     * way, and the app behaves exactly as it did before books existed.
+     * /api/v1/health is public, so a non-admin television can ask it too; the
+     * settings endpoint would refuse them. The flag says only that Readarr is
+     * switched on, never its address or key.
      */
-    suspend fun booksEnabled(): Boolean {
-        val settings = runCatching { get("/api/v1/settings").optJSONObject("settings") }.getOrNull()
-        if (settings != null) {
-            return settings.str("services.readarr.enabled")?.equals("true", ignoreCase = true) == true
-        }
-        return runCatching {
-            media("book").isNotEmpty() || media("audiobook").isNotEmpty()
-        }.getOrDefault(false)
-    }
+    suspend fun booksEnabled(): Boolean = runCatching { health().books }.getOrDefault(false)
 
     // ---------------------------------------------------------------------
     // Catalog
@@ -175,16 +166,15 @@ class DiscovarrClient(
     }.getOrNull()
 
     /** Saves the theme on the account, exactly as the web picker does. */
-    suspend fun saveTheme(name: String) {
-        runCatching {
-            request(
-                "POST",
-                "/account/theme",
-                body = "theme=" + encode(name),
-                contentType = "application/x-www-form-urlencoded",
-            )
-        }
-    }
+    suspend fun saveTheme(name: String): Boolean = runCatching {
+        val response = request(
+            "POST",
+            "/account/theme",
+            body = "theme=" + encode(name),
+            contentType = "application/x-www-form-urlencoded",
+        )
+        response.status in 200..299
+    }.getOrDefault(false)
 
     suspend fun page(path: String): String = request("GET", path, accept = "text/html").body
 
@@ -379,7 +369,7 @@ class DiscovarrClient(
         val html = page("/watchlist")
         return html.split("<div class=\"watch-row\">").drop(1).mapNotNull { row ->
             val title = Html.firstText(row, "<a class=\"media-title\"[^>]*>(.*?)</a>") ?: return@mapNotNull null
-            val fields = Html.hiddenFields(row.substringBefore("</form>"))
+            val fields = Html.hiddenFields(row)
             val tmdbId = fields["tmdbId"]?.toLongOrNull() ?: return@mapNotNull null
             WatchlistEntry(
                 tmdbId = tmdbId,
@@ -398,7 +388,7 @@ class DiscovarrClient(
      * form handler rather than part of `/api/v1`; it needs the session cookie
      * the sign-in already stored.
      */
-    suspend fun toggleWatchlist(page: MediaPage, returnTo: String = "/watchlist"): Boolean {
+    suspend fun toggleWatchlist(page: MediaPage, mediaId: Long? = null, returnTo: String = "/watchlist"): Boolean {
         val tmdbId = page.tmdbId ?: throw ApiException(400, "This title has no TMDB id to save")
         val fields = linkedMapOf(
             "tmdbId" to tmdbId.toString(),
@@ -421,10 +411,11 @@ class DiscovarrClient(
 
         // Read back rather than assume: the page is the source of truth, and the
         // endpoint toggles, so the direction depends on what was there before.
-        val path = if (page.mediaType == "tv" || page.mediaType == "movie") {
-            "/title/${page.mediaType}/$tmdbId"
-        } else {
-            "/watchlist"
+        // A book opens its own media page, which carries the same watch form.
+        val path = when {
+            mediaId != null && mediaId > 0 -> "/media/$mediaId"
+            page.mediaType == "tv" || page.mediaType == "movie" -> "/title/${page.mediaType}/$tmdbId"
+            else -> "/watchlist"
         }
         val after = runCatching { mediaPageAt(path) }.getOrNull()
         return after?.watched ?: (response.status in 300..399)
@@ -454,14 +445,18 @@ class DiscovarrClient(
                 if (next != null && next > from) next else agenda.length
             }
             val block = agenda.substring(from, until)
-            Html.all(block, "href=\"(/media/\\d+|/title/[a-z]+/\\d+)\"[^>]*>(.*?)</a>").forEach { link ->
-                val href = link.groupValues[1]
-                val title = Html.text(link.groupValues[2])
+            Html.all(
+                block,
+                """<a class="cal-item cal-item-(movie|tv|book)[^"]*"[^>]*href="(/media/\d+|/title/[a-z]+/\d+)"[^>]*>(.*?)</a>""",
+            ).forEach { link ->
+                val kind = link.groupValues[1]
+                val href = link.groupValues[2]
+                val title = Html.text(link.groupValues[3])
                 if (title.isNotBlank()) {
                     entries += CalendarEntry(
                         date = day.groupValues[1],
                         title = title,
-                        mediaType = if (href.contains("/title/tv/")) "tv" else "movie",
+                        mediaType = kind,
                         mediaId = Regex("/media/(\\d+)").find(href)?.groupValues?.get(1)?.toLongOrNull(),
                         tmdbId = Regex("/title/[a-z]+/(\\d+)").find(href)?.groupValues?.get(1)?.toLongOrNull(),
                         inLibrary = href.startsWith("/media/"),
@@ -596,31 +591,39 @@ class DiscovarrClient(
             Regex("discovarr_plex_token=([^;]+)").find(header)?.groupValues?.get(1)
         }
 
-        val profiles = Html.all(response.body, """<span class="plex-profile-name">(.*?)</span>""")
-            .mapNotNull { nameMatch ->
-                val name = Html.text(nameMatch.groupValues[1])
-                val rest = response.body.substring(nameMatch.range.last + 1)
-                val uuid = Html.first(rest, """name="uuid" value="([^"]+)""")
-                    ?: return@mapNotNull null
-                // The locked marker is on the card's own wrapper, which sits
-                // *before* the name, so it has to be read from the card's opening
-                // tag rather than from what follows the name.
-                val card = response.body.substring(
-                    response.body.lastIndexOf("plex-profile", nameMatch.range.first).coerceAtLeast(0),
-                    nameMatch.range.first,
-                )
-                PlexProfile(
-                    uuid = uuid,
-                    name = name,
-                    protected = card.contains("-locked"),
-                )
-            }
+        val profiles = plexProfiles(response.body)
 
         if (tokenCookie != null && profiles.isNotEmpty()) {
             return PlexPoll.ChooseProfile(tokenCookie, profiles)
         }
 
         return PlexPoll.Failed("Plex confirmed the code, but Discovarr did not start a session.")
+    }
+
+    /**
+     * Reads the household list from /auth/plex/profile.
+     *
+     * On an unlocked card the uuid sits in the card's opening <button>, *before*
+     * the name; searching after the name read the next profile's uuid and dropped
+     * the last card entirely. Splitting the page into card blocks keeps both
+     * shapes (unlocked and PIN-protected) in one pass.
+     */
+    private fun plexProfiles(html: String): List<PlexProfile> {
+        val starts = Regex("""class="plex-profile(?:-locked)?"[ >]""")
+            .findAll(html)
+            .map { it.range.first }
+            .toList()
+
+        return starts.mapNotNull { start ->
+            val end = starts.firstOrNull { it > start } ?: html.length
+            val card = html.substring(start, end)
+            val uuid = Regex("""name="uuid" value="([^"]+)"""").find(card)?.groupValues?.get(1)
+                ?: return@mapNotNull null
+            val name = Regex("""<span class="plex-profile-name">(.*?)</span>""")
+                .find(card)?.groupValues?.get(1)?.let(Html::text)
+                ?: return@mapNotNull null
+            PlexProfile(uuid = uuid, name = name, protected = card.contains("-locked"))
+        }
     }
 
     /** Signs in as one profile of the household, PIN and all. */
@@ -734,6 +737,11 @@ class DiscovarrClient(
     private fun isPrivateHost(host: String): Boolean {
         val name = host.trim().lowercase().removeSurrounding("[", "]")
         if (name == "localhost" || name == "::1" || name.endsWith(".local")) return true
+        // An Unraid box is usually reached by a single-label name such as
+        // http://tower:5057, which has no dot and is still on the LAN. A public
+        // IPv6 address also has no dot, so leave anything with a colon to the
+        // stricter check below.
+        if (!name.contains('.') && !name.contains(':')) return true
 
         val parts = name.split('.')
         if (parts.size != 4) return false

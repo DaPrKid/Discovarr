@@ -58,6 +58,8 @@ export function diagnosticsSnapshot() {
     services: {
       radarr: serviceSummary('radarr'),
       sonarr: serviceSummary('sonarr'),
+      readarr: serviceSummary('readarr'),
+      shelfarr: serviceSummary('shelfarr'),
     },
     // The streaming play links come from JustWatch, which is the one dependency
     // that is not TMDB, Plex or the *arrs. Reporting it here means a change on

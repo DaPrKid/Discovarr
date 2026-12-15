@@ -10,7 +10,9 @@ import {
   Role,
 } from './constants.js'
 import { stylesVersion } from './assets.js'
+import { bookCatalogConfigured } from './bookcatalog.js'
 import { countUnreadNotifications, listNotifications } from './db.js'
+import { serviceSummary } from './services.js'
 import { imageUrl } from './tmdb.js'
 
 export function escapeHtml(value) {
@@ -134,7 +136,8 @@ function tabIcon(path) {
 /**
  * Four destinations on the bottom bar, the rest under the account chip. Six
  * items never fitted a phone: `.nav` was a row that could not wrap, and the two
- * it clipped were Settings and Activity.
+ * it clipped were Settings and Activity. A server with Readarr, Shelfarr or a
+ * Google Books key gets a fifth, Books, right after Discover.
  */
 const TABS = [
   ['discover', '/', 'Discover', '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>'],
@@ -144,6 +147,9 @@ const TABS = [
 ]
 
 function navigation({ user, active, appName, canManageSettings }) {
+  // Readarr, Shelfarr or a Google Books key means there is a book shelf to show.
+  const booksOn =
+    serviceSummary('readarr').enabled || serviceSummary('shelfarr').enabled || bookCatalogConfigured()
   const items = [
     ['discover', '/', 'Discover'],
     ['calendar', '/calendar', 'Calendar'],
@@ -152,7 +158,9 @@ function navigation({ user, active, appName, canManageSettings }) {
     ['activity', '/activity', 'Activity'],
   ]
 
-  if (canManageSettings) items.push(['settings', '/settings', 'Settings'])
+  // Settings stays in the account menu: a destination that changes the server
+  // does not need a top-level tab, and the row is shorter without it.
+  if (booksOn) items.splice(1, 0, ['books', '/books', 'Books'])
 
   const unread = user?.id ? countUnreadNotifications(user.id) : 0
   const recent = user?.id ? listNotifications(user.id, 6) : []
@@ -162,6 +170,13 @@ function navigation({ user, active, appName, canManageSettings }) {
       active === key ? ' aria-current="page"' : ''
     }>${tabIcon(icon)}<span class="tab-label">${label}</span></a>`
 
+  const bookTab = [
+    'books',
+    '/books',
+    'Books',
+    '<path d="M4.5 5.5A1.5 1.5 0 0 1 6 4h5v15.5H6a1.5 1.5 0 0 0-1.5 1.5z"/><path d="M19.5 5.5A1.5 1.5 0 0 0 18 4h-5v15.5h5a1.5 1.5 0 0 1 1.5 1.5z"/>',
+  ]
+  const tabs = booksOn ? [TABS[0], bookTab, ...TABS.slice(1)] : TABS
   return `<header class="topbar">
     <a class="brand" href="/">${mark()}<span class="brand-name">${escapeHtml(appName)}</span></a>
     <nav class="nav" aria-label="Sections">
@@ -185,6 +200,7 @@ function navigation({ user, active, appName, canManageSettings }) {
         <summary class="chip" title="Your account">${escapeHtml(user.username)}</summary>
         <div class="menu-body">
           <a href="/account">Account</a>
+          ${booksOn ? `<a href="/books"${active === 'books' ? ' aria-current="page"' : ''}>Books</a>` : ''}
           <a href="/notifications">Notifications${unread ? ` <span class="menu-count">${unread > 99 ? '99+' : unread}</span>` : ''}</a>
           <a href="/activity"${active === 'activity' ? ' aria-current="page"' : ''}>Activity</a>
           ${canManageSettings ? `<a href="/settings"${active === 'settings' ? ' aria-current="page"' : ''}>Settings</a>` : ''}
@@ -193,7 +209,7 @@ function navigation({ user, active, appName, canManageSettings }) {
       </details>
     </div>
   </header>
-  <nav class="tabbar" aria-label="Sections">${TABS.map(tab).join('')}</nav>`
+  <nav class="tabbar" aria-label="Sections">${tabs.map(tab).join('')}</nav>`
 
 }
 
@@ -485,6 +501,46 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
       // the sheet simply opens and closes, and the page behind it does not move.
       // The settings sections collapse into a picker in the narrow shell, so
       // choosing one is a submit; the noscript button covers scripts being off.
+      // A series lists every volume. "Select all" ticks the books still
+      // missing, and the button counts them before the request goes out.
+      ;(function () {
+        var form = document.querySelector('[data-series-form]')
+        if (!form) return
+        var toggle = form.querySelector('[data-select-all]')
+
+        function boxes() {
+          return Array.prototype.slice
+            .call(form.querySelectorAll('[data-series-book]'))
+            .filter(function (box) {
+              return !box.disabled
+            })
+        }
+
+        function refresh() {
+          var list = boxes()
+          var chosen = list.filter(function (box) {
+            return box.checked
+          }).length
+          if (toggle) {
+            toggle.checked = list.length > 0 && chosen === list.length
+            toggle.indeterminate = chosen > 0 && chosen < list.length
+          }
+        }
+
+        if (toggle) {
+          toggle.addEventListener('change', function () {
+            boxes().forEach(function (box) {
+              box.checked = toggle.checked
+            })
+            refresh()
+          })
+        }
+        form.addEventListener('change', function (event) {
+          if (event.target && event.target.hasAttribute('data-series-book')) refresh()
+        })
+        refresh()
+      })()
+
       ;(function () {
         document.querySelectorAll('[data-settings-picker]').forEach(function (picker) {
           picker.addEventListener('change', function () {
@@ -512,6 +568,25 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
           var open = root.dataset.drawer || ''
           if (scrim) scrim.hidden = !open
           root.classList.toggle('has-drawer', Boolean(open))
+          // A closed sheet is only moved off-screen, so its links stay in the
+          // Tab order and in a screen reader's way. The inert attribute removes it from
+          // both, and comes off again when the panel is a visible column.
+          var panels = {
+            nav: document.querySelector('.discover > .browse-nav'),
+            rail: document.querySelector('.discover.has-rail > .filter-rail'),
+          }
+          Object.keys(panels).forEach(function (name) {
+            var panel = panels[name]
+            if (!panel) return
+            var tucked = sheet.matches && open !== name
+            if (tucked) {
+              panel.setAttribute('inert', '')
+              panel.setAttribute('aria-hidden', 'true')
+            } else {
+              panel.removeAttribute('inert')
+              panel.removeAttribute('aria-hidden')
+            }
+          })
           syncSheetField()
           document.querySelectorAll('[data-panel]').forEach(function (button) {
             var panel = button.dataset.panel
@@ -521,9 +596,16 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
         }
 
         function close() {
-          if (!root.dataset.drawer) return
+          var open = root.dataset.drawer
+          if (!open) return
           delete root.dataset.drawer
           refresh()
+          // The sheet that held focus is inert now, so hand focus back to the
+          // button that opened it instead of dropping it on the body.
+          if (sheet.matches) {
+            var opener = document.querySelector("[data-panel='" + open + "']")
+            if (opener) opener.focus()
+          }
         }
 
         document.querySelectorAll('[data-panel]').forEach(function (button) {
@@ -1390,11 +1472,16 @@ export function alert({ notice, error } = {}) {
 // ---------------------------------------------------------------------------
 
 export function poster(media, extraClass = '') {
-  const artwork = imageUrl(media.posterPath, 'w342')
+  // TMDB paths are relative to /img; a Readarr cover is an absolute URL on
+  // Readarr's own host, so it is used as it arrived.
+  const raw = media.posterPath
+  const remote = typeof raw === 'string' && /^https?:\/\//i.test(raw)
+  const artwork = remote ? raw : imageUrl(raw, 'w342')
 
   if (artwork) {
+    const src = remote ? raw : `/img/w342/${String(raw).replace(/^\//, '')}`
     return `<div class="poster ${extraClass}">
-      <img src="/img/w342/${escapeHtml(String(media.posterPath).replace(/^\//, ''))}" alt="${escapeHtml(media.title)} poster" loading="lazy" />
+      <img src="${escapeHtml(src)}" alt="${escapeHtml(media.title)} poster" loading="lazy" />
     </div>`
   }
 
@@ -1432,6 +1519,21 @@ export function requestAction(item, local, returnTo, plex = null) {
       local.status === MediaStatus.PARTIALLY_AVAILABLE)
 
   if (queued) return '<span class="badge badge-pending">Requested</span>'
+
+  const bookType = (local?.mediaType ?? item?.mediaType) === MediaType.BOOK
+  const audioType = (local?.mediaType ?? item?.mediaType) === MediaType.AUDIOBOOK
+
+  // A book or audiobook row is always in our own catalogue, so the card files
+  // the same request a film card does. The card says nothing about which
+  // catalogue supplied the row; the request button is the whole action.
+  if (bookType || audioType) {
+    const entry = local ?? item
+    if (!entry?.id) return '<span class="badge badge-pending">Not synced</span>'
+    return `<form method="post" action="/media/${escapeHtml(String(entry.id))}/request">
+      <input type="hidden" name="returnTo" value="${escapeHtml(returnTo)}" />
+      <button class="btn btn-sm" type="submit">Request</button>
+    </form>`
+  }
 
   const action = local ? `/media/${local.id}/request` : '/media/import'
   const tmdbId = local?.tmdbId ?? item?.tmdbId ?? ''
@@ -1552,21 +1654,30 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
   const meta =
     mediaType === MediaType.TV
       ? `Series${view.seasonsCount ? ` · ${view.seasonsCount} seasons` : ''}`
-      : `Movie${view.runtime ? ` · ${view.runtime} min` : ''}`
+      : mediaType === MediaType.BOOK
+        ? `Book${view.author ? ` · ${view.author}` : ''}`
+        : mediaType === MediaType.AUDIOBOOK
+          ? `Audiobook${view.author ? ` · ${view.author}` : ''}`
+          : `Movie${view.runtime ? ` · ${view.runtime} min` : ''}`
 
   const year = view.releaseDate?.slice(0, 4)
   // Every card opens a detail page: the local record when it exists, otherwise
   // the TMDB-backed page for a title that has not been requested yet.
   const href = entry ? `/media/${entry.id}` : `/title/${mediaType}/${item.tmdbId}`
   const title = escapeHtml(view.title ?? item.title)
-  const preview = previewAttrs({
-    mediaType,
-    tmdbId: view.tmdbId ?? item.tmdbId,
-    title: view.title ?? item.title,
-    meta: `${meta}${year ? ` · ${year}` : ''}`,
-    overview: view.overview ?? item.overview ?? '',
-    posterPath: view.posterPath ?? item.posterPath ?? null,
-  })
+  // Hover previews look a title up on TMDB; a book id is a Readarr id and
+  // would ask for a film with the same number, so books get no preview.
+  const preview =
+    mediaType === MediaType.BOOK || mediaType === MediaType.AUDIOBOOK
+      ? ''
+      : previewAttrs({
+          mediaType,
+          tmdbId: view.tmdbId ?? item.tmdbId,
+          title: view.title ?? item.title,
+          meta: `${meta}${year ? ` · ${year}` : ''}`,
+          overview: view.overview ?? item.overview ?? '',
+          posterPath: view.posterPath ?? item.posterPath ?? null,
+        })
 
   return `<article class="media-card">
     <a href="${href}" class="poster-link"${preview}>${poster(view)}${
@@ -1650,7 +1761,7 @@ export function requestCard(request, { canManage = false, bulk = false } = {}) {
   </article>`
 }
 
-export function pagination({ page, totalPages, basePath, params = {} }) {
+export function pagination({ page, totalPages, basePath, params = {}, center = false }) {
   if (totalPages <= 1) return ''
 
   const link = (target, label, className = 'tab', rel = '') => {
@@ -1660,7 +1771,7 @@ export function pagination({ page, totalPages, basePath, params = {} }) {
     return `<a class="${className}"${rel ? ` rel="${rel}"` : ''} href="${basePath}?${search}">${label}</a>`
   }
 
-  return `<nav class="pager">
+  return `<nav class="pager${center ? ' pager-center' : ''}">
     ${page > 1 ? link(page - 1, '← Previous', 'tab', 'prev') : '<span class="tab is-disabled">← Previous</span>'}
     <span class="muted small">Page ${page} of ${totalPages}</span>
     ${page < totalPages ? link(page + 1, 'Next →', 'tab', 'next') : '<span class="tab is-disabled">Next →</span>'}

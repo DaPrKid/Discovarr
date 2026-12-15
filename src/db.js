@@ -220,7 +220,7 @@ db.exec(`
  * (which reads as version 0) and is written to be safe to re-run, because those
  * installs already hold most of these columns.
  */
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 9
 
 const MIGRATIONS = [
   [
@@ -287,6 +287,34 @@ const MIGRATIONS = [
       // Tokens created before calendar feeds were scoped authenticate the API,
       // so the column starts at 'api' and older installs keep working.
       ensureColumn('api_tokens', 'scope', "TEXT NOT NULL DEFAULT 'api'")
+    },
+  ],
+  [
+    7,
+    'book author',
+    () => {
+      // A book card and the Books filter rail name the author, which no film or
+      // series has. Older rows keep the empty default.
+      ensureColumn('media', 'author', "TEXT NOT NULL DEFAULT ''")
+    },
+  ],
+  [
+    8,
+    'catalogue id',
+    () => {
+      // The Google Books volume id or the Apple Books collection id. It is the
+      // link back to the book itself, which a hashed numeric id cannot carry.
+      ensureColumn('media', 'catalog_id', "TEXT NOT NULL DEFAULT ''")
+    },
+  ],
+  [
+    9,
+    'book details',
+    () => {
+      // A book page names its publisher and how many pages it has; films and
+      // series have neither, so the columns start empty.
+      ensureColumn('media', 'publisher', "TEXT NOT NULL DEFAULT ''")
+      ensureColumn('media', 'page_count', 'INTEGER')
     },
   ],
 ]
@@ -463,6 +491,9 @@ function mapMedia(row) {
     mediaType: row.media_type,
     title: row.title,
     overview: row.overview,
+    author: row.author ?? '',
+    publisher: row.publisher ?? '',
+    pageCount: row.page_count ?? null,
     releaseDate: row.release_date,
     genres: JSON.parse(row.genres ?? '[]'),
     runtime: row.runtime,
@@ -471,6 +502,7 @@ function mapMedia(row) {
     posterPath: row.poster_path ?? null,
     backdropPath: row.backdrop_path ?? null,
     externalId: row.external_id ?? null,
+    catalogId: row.catalog_id ?? '',
     syncedAt: row.synced_at ?? null,
     activeRequests: row.active_requests ?? 0,
     myActiveRequests: row.my_active_requests ?? 0,
@@ -480,15 +512,22 @@ function mapMedia(row) {
 function mediaFilterClauses(type, query, params) {
   const clauses = []
 
-  if (type === MediaType.MOVIE || type === MediaType.TV) {
+  // Every known type filters; only "all" (or an unknown value turned into
+  // "all" by the caller) lists the whole shelf.
+  if (
+    type === MediaType.MOVIE ||
+    type === MediaType.TV ||
+    type === MediaType.BOOK ||
+    type === MediaType.AUDIOBOOK
+  ) {
     clauses.push('m.media_type = ?')
     params.push(type)
   }
 
   if (query) {
-    clauses.push('(lower(m.title) LIKE ? OR lower(m.overview) LIKE ?)')
+    clauses.push('(lower(m.title) LIKE ? OR lower(m.overview) LIKE ? OR lower(m.author) LIKE ?)')
     const like = `%${String(query).toLowerCase()}%`
-    params.push(like, like)
+    params.push(like, like, like)
   }
 
   return clauses
@@ -544,6 +583,16 @@ export function getMediaByTmdb(tmdbId, mediaType) {
   )
 }
 
+/** The row a download service was told about, by the id it answered with. */
+export function getMediaByExternalId(externalId, mediaType) {
+  if (externalId === null || externalId === undefined || externalId === '') return null
+  return mapMedia(
+    db
+      .prepare(`${MEDIA_WITH_REQUESTS} WHERE m.external_id = ? AND m.media_type = ?`)
+      .get(-1, Number(externalId), mediaType)
+  )
+}
+
 export function setMediaStatus(id, status) {
   db.prepare('UPDATE media SET status = ? WHERE id = ?').run(status, Number(id))
 }
@@ -596,25 +645,29 @@ export function upsertTmdbMedia(item) {
   if (existing) {
     mediaId = existing.id
     db.prepare(
-      `UPDATE media SET title = ?, overview = ?, release_date = ?, genres = ?, runtime = ?,
-        seasons_count = ?, poster_path = ?, backdrop_path = ? WHERE id = ?`
+      `UPDATE media SET title = ?, overview = ?, release_date = ?, genres = ?, author = ?, publisher = ?,
+        page_count = ?, runtime = ?, seasons_count = ?, poster_path = ?, backdrop_path = ?, catalog_id = ? WHERE id = ?`
     ).run(
       item.title,
       item.overview ?? '',
       item.releaseDate ?? null,
       JSON.stringify(item.genres ?? []),
+      item.author ?? '',
+      item.publisher ?? '',
+      item.pageCount ?? null,
       item.runtime ?? null,
       item.seasonsCount ?? null,
       item.posterPath ?? null,
       item.backdropPath ?? null,
+      item.catalogId ?? '',
       mediaId
     )
   } else {
     const info = db
       .prepare(
-        `INSERT INTO media (tmdb_id, media_type, title, overview, release_date, genres, runtime, seasons_count,
-          status, created_at, poster_path, backdrop_path)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO media (tmdb_id, media_type, title, overview, release_date, genres, author, publisher, page_count,
+          runtime, seasons_count, status, created_at, poster_path, backdrop_path, catalog_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         Number(item.tmdbId),
@@ -623,12 +676,16 @@ export function upsertTmdbMedia(item) {
         item.overview ?? '',
         item.releaseDate ?? null,
         JSON.stringify(item.genres ?? []),
+        item.author ?? '',
+        item.publisher ?? '',
+        item.pageCount ?? null,
         item.runtime ?? null,
         item.seasonsCount ?? null,
         MediaStatus.UNKNOWN,
         timestamp(),
         item.posterPath ?? null,
-        item.backdropPath ?? null
+        item.backdropPath ?? null,
+        item.catalogId ?? ''
       )
 
     mediaId = Number(info.lastInsertRowid)
