@@ -1,14 +1,47 @@
 # Discovarr
 
 A media request and discovery manager for a self-hosted library, packaged as a
-Docker image. Users browse a catalog, request movies or individual seasons, and
-requests flow to Radarr/Sonarr for download. Statuses reconcile back from those
-services on a schedule.
+Docker image. Users browse a catalog, request movies, series, books or
+audiobooks, and requests flow to Radarr, Sonarr, Readarr or Shelfarr for
+download. Statuses reconcile back from those services on a schedule. Books can
+also run on the Google Books and Apple Books catalogues with no second app.
 
 It is a self-contained implementation inspired by the domain model of
 [Seerr](https://github.com/seerr-team/seerr): the same `media` / `request` /
 `season` entities, the same numeric lifecycle statuses, and a similar
 `/api/v1/...` API surface. No Seerr code is vendored.
+
+## New in version 2.0
+
+- **Books and audiobooks** — a **Books** tab built like Discover: a **Browse**
+  column with Discover, Ebooks, Audiobooks and Recommendations, a **Filters**
+  column for format, genre, release years and sort order, and cards with cover,
+  author, year and a Request button. A book page mirrors a film page, with the
+  series or the author's other books beside it and a picker to request several
+  volumes. Books also work on the watchlist and the calendar, including the
+  `.ics` feed and the Android TV app.
+- **Google Books and Apple Books** — a Google Books API key in **Settings →
+  General → API keys** fills the shelf with books and searches by title or
+  author. Apple's public audiobook catalogue adds audiobooks beside them, with
+  no key of its own. The key can also come from `GOOGLE_BOOKS_API_KEY`.
+- **Readarr and Shelfarr** — **Settings → Integrations** now has one **Books**
+  panel. Choose Readarr or Shelfarr, enter its URL and key, and approved book and
+  audiobook requests go there. Shelfarr uses its native `/api` endpoints with a
+  token that has `search:read,requests:write` and starts the search at once; the
+  library sync reads Shelfarr's available books, marks them **Available** and
+  closes their requests. Readarr stays as the fallback and also syncs its book
+  shelf, covers and file status.
+- **Tidier Settings** — API tokens moved to **Settings → General → Your API
+  tokens** and the separate API tokens tab is gone. Streaming services have
+  their own section in General, and Integrations keeps only the service
+  connections.
+- **Books in the Android TV app** — the TV app reads the same book shelf,
+  search, calendar, watchlist and requests, and the health endpoint reports
+  whether books are switched on.
+- **Upgrade from 1.2.x** — the database moves to schema 9 on first start in one
+  transaction. Films, series, requests and settings stay in place. Existing
+  non-admin accounts need the new **Request books** permission ticked by an
+  administrator before they can request a book.
 
 ## Stack
 
@@ -304,16 +337,18 @@ anonymous pull on every release, so the install cannot break silently.
   watchlist is copied into its Discovarr watchlist the first time it signs in;
   Settings → Integrations turns that off, and only titles Plex matched to TMDB
   can come across.
-- **Dispatch on approval** — approving adds the title to Radarr/Sonarr. Failures
-  mark the request `failed` with the service's error, and can be retried.
-- **Library sync** — every N minutes (default 30) the app reads the Radarr/Sonarr
-  library, updates media and season statuses, imports titles it did not know
-  about, and completes requests whose content arrived. Also runnable on demand.
+- **Dispatch on approval** — approving adds the title to Radarr, Sonarr, Readarr
+  or Shelfarr. Failures mark the request `failed` with the service's error, and
+  can be retried.
+- **Library sync** — every N minutes (default 30) the app reads the Radarr,
+  Sonarr, Readarr and Shelfarr libraries, updates media and season statuses,
+  imports titles it did not know about, and completes requests whose content
+  arrived. Also runnable on demand.
 - **Quotas** — per-user monthly limits for movies and series, plus a granular
-  permission bitmask (request movies/series, auto-approve, manage requests,
-  manage users, manage settings). Auto-approval is per account: tick
+  permission bitmask (request movies/series/books, auto-approve, manage
+  requests, manage users, manage settings). Auto-approval is per account: tick
   **Auto-approve own requests** for someone and their requests go straight to
-  Radarr or Sonarr, while everyone else keeps waiting for review.
+  the download service, while everyone else keeps waiting for review.
 - **Notifications** — webhook (Discord-compatible `content`, plus structured
   fields) for new requests, approvals/declines and titles becoming available,
   and now email over SMTP too: STARTTLS, implicit TLS or a plain relay on the
@@ -536,7 +571,8 @@ discovarr/
     ├── api.js            # /api/v1
     ├── core.js           # lifecycle, quotas, permissions, dispatch, audit
     ├── sync.js           # library reconciliation + scheduler
-    ├── services.js       # Radarr/Sonarr client
+    ├── services.js       # Radarr/Sonarr/Readarr/Shelfarr client
+    ├── bookcatalog.js    # Google Books and Apple Books catalogue
     ├── plex.js           # Plex library check and deep links
     ├── watch.js          # service play links for the titles a household owns
     ├── tmdb.js           # metadata client
@@ -593,5 +629,5 @@ that is not a web address never rendered.
   than only as buttons that quietly stopped appearing.
 - Notification email is plain text from one SMTP account; there is no per-user
   mail server or mailing-list management.
-- Dispatch assumes Radarr/Sonarr v3 APIs; failures surface verbatim in the note.
+- Dispatch assumes Radarr/Sonarr v3 APIs and Readarr's `/api/v1` API; Shelfarr uses its native `/api`. Failures surface verbatim in the note.
 - The seeded catalog is demo data, used only when TMDB is not configured.
