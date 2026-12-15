@@ -102,9 +102,13 @@ fun SettingsScreen(
                                 onClick = {
                                     onThemeChange(option)
                                     scope.launch {
-                                        client.saveTheme(option.name)
-                                        status = "Theme saved to ${session.username}'s account."
-                                        isError = false
+                                        val saved = client.saveTheme(option.name)
+                                        status = if (saved) {
+                                            "Theme saved to ${session.username}'s account."
+                                        } else {
+                                            "The theme changed on this TV, but the server did not save it."
+                                        }
+                                        isError = !saved
                                     }
                                 },
                             )

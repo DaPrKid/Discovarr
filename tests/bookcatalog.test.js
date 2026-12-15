@@ -1,0 +1,565 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
+import { dirname, join } from 'node:path'
+import { after, before, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { MediaRequestStatus } from '../src/constants.js'
+
+const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)))
+const GOOGLE_KEY = 'test-google-books-key'
+
+const VOLUMES = [
+  {
+    id: 'volume-dune',
+    volumeInfo: {
+      title: 'Dune',
+      authors: ['Frank Herbert'],
+      description: 'A desert planet and a family that loses it.',
+      publishedDate: '1965-08-01',
+      categories: ['Fiction', 'Science Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/dune.jpg' },
+      pageCount: 412,
+      publisher: 'Chilton',
+    },
+  },
+  {
+    id: 'volume-messiah',
+    volumeInfo: {
+      title: 'Dune Messiah',
+      authors: ['Frank Herbert'],
+      description: 'The second book.',
+      // Still to come, so it also has to reach the calendar.
+      publishedDate: '2027-01-05',
+      categories: ['Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/messiah.jpg' },
+    },
+  },
+  {
+    id: 'volume-cook',
+    volumeInfo: {
+      title: 'A Cook Book',
+      authors: ['Someone Else'],
+      description: 'Food.',
+      publishedDate: '2024-03-02',
+      categories: ['Cooking'],
+    },
+  },
+  {
+    id: 'volume-unfortunate-1',
+    volumeInfo: {
+      title: 'The Bad Beginning (A Series of Unfortunate Events)',
+      authors: ['Lemony Snicket'],
+      description: 'First volume.',
+      publishedDate: '1999-09-30',
+      categories: ['Juvenile Fiction'],
+    },
+  },
+  {
+    id: 'volume-unfortunate-2',
+    volumeInfo: {
+      title: 'The Reptile Room (A Series of Unfortunate Events)',
+      authors: ['Lemony Snicket'],
+      description: 'Second volume.',
+      publishedDate: '1999-10-30',
+      categories: ['Juvenile Fiction'],
+    },
+  },
+  {
+    id: 'volume-unfortunate-rare',
+    volumeInfo: {
+      title: 'A Series of Unfortunate Events #1: The Bad Beginning Rare Edition',
+      authors: ['Lemony Snicket'],
+      description: 'A second printing of the first volume.',
+      publishedDate: '2003-05-06',
+      categories: ['Juvenile Fiction'],
+    },
+  },
+  {
+    id: 'volume-unfortunate-2026-3',
+    volumeInfo: {
+      title: 'The Wide Window (A Series of Unfortunate Events)',
+      authors: ['Lemony Snicket'],
+      description: 'A 2026 printing of the third volume.',
+      publishedDate: '2026-01-06',
+      categories: ['Juvenile Fiction'],
+    },
+  },
+  {
+    id: 'volume-unfortunate-2026-4',
+    volumeInfo: {
+      title: 'The Miserable Mill (A Series of Unfortunate Events)',
+      authors: ['Lemony Snicket'],
+      description: 'A 2026 printing of the fourth volume.',
+      publishedDate: '2026-01-06',
+      categories: ['Juvenile Fiction'],
+    },
+  },
+  {
+    id: 'volume-testing-1',
+    volumeInfo: {
+      title: 'The Testing Saga (The Testing Saga, #1)',
+      authors: ['Test Author'],
+      description: 'First volume.',
+      publishedDate: '2001-01-01',
+      categories: ['Fiction'],
+    },
+  },
+  {
+    id: 'volume-testing-2',
+    volumeInfo: {
+      title: 'The Testing Saga (The Testing Saga, #2)',
+      authors: ['Test Author'],
+      description: 'Second volume.',
+      publishedDate: '2002-01-01',
+      categories: ['Fiction'],
+    },
+  },
+]
+
+const AUDIOBOOKS = [
+  {
+    collectionId: 1565808256,
+    collectionName: 'Dune (Unabridged)',
+    artistName: 'Frank Herbert',
+    description: '<b>Audiobook</b> of Dune.',
+    releaseDate: '2021-05-04T07:00:00Z',
+    primaryGenreName: 'Sci-Fi & Fantasy',
+    artworkUrl100: 'https://audio.example/dune/100x100bb.jpg',
+  },
+]
+
+// More than one Google page, so the pages parameter has something to ask for.
+const SAGA = Array.from({ length: 60 }, (_, index) => ({
+  id: `volume-saga-${index + 1}`,
+  volumeInfo: {
+    title: `Saga Volume ${index + 1}`,
+    authors: ['Page Author'],
+    description: `Part ${index + 1} of the saga.`,
+    publishedDate: `${1950 + index}-01-01`,
+    categories: ['Fiction'],
+  },
+}))
+
+let server
+let catalog
+let baseUrl
+let dataDir
+let cookie
+
+function freePort() {
+  return new Promise((resolve) => {
+    const probe = createServer()
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address()
+      probe.close(() => resolve(port))
+    })
+  })
+}
+
+async function waitForHealth(timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${baseUrl}/api/v1/health`)
+      if (response.ok) return
+    } catch {
+      // not up yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150))
+  }
+  throw new Error('server did not become healthy')
+}
+
+function postForm(path, fields) {
+  return fetch(`${baseUrl}${path}`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams(fields),
+  })
+}
+
+function get(path) {
+  return fetch(`${baseUrl}${path}`, { headers: { cookie } })
+}
+
+before(async () => {
+  // A stand-in for Google Books and Apple Books. Both speak JSON, which is the
+  // whole contract the catalogue needs.
+  catalog = createHttpServer((req, res) => {
+    const url = new URL(req.url, 'http://catalog')
+    const json = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+
+    if (url.pathname === '/books/v1/volumes') {
+      if (url.searchParams.get('key') !== GOOGLE_KEY) {
+        return json(400, { error: { message: 'API key not valid' } })
+      }
+      const query = String(url.searchParams.get('q') ?? '').toLowerCase()
+      catalog.lastQuery = query
+      const all = query.includes('dune')
+        ? VOLUMES.filter((volume) => volume.volumeInfo.title.includes('Dune'))
+        : query.includes('saga')
+          ? SAGA
+          : VOLUMES
+      const start = Math.max(0, Number(url.searchParams.get('startIndex')) || 0)
+      const max = Math.min(40, Math.max(1, Number(url.searchParams.get('maxResults')) || 40))
+      return json(200, { totalItems: all.length, items: all.slice(start, start + max) })
+    }
+
+    if (url.pathname === '/search') {
+      if (url.searchParams.get('media') !== 'audiobook') return json(400, { error: 'media is required' })
+      const term = String(url.searchParams.get('term') ?? '').toLowerCase()
+      catalog.lastAudioQuery = url.searchParams.get('term')
+      const results = term.includes('dune') ? AUDIOBOOKS : []
+      return json(200, { resultCount: results.length, results })
+    }
+
+    json(404, {})
+  })
+
+  const catalogPort = await freePort()
+  await new Promise((resolve) => catalog.listen(catalogPort, '127.0.0.1', resolve))
+
+  dataDir = mkdtempSync(join(tmpdir(), 'discovarr-catalog-'))
+  const port = await freePort()
+  baseUrl = `http://127.0.0.1:${port}`
+
+  server = spawn(process.execPath, ['src/server.js'], {
+    cwd: projectRoot,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      DATABASE_FILE: join(dataDir, 'db.sqlite'),
+      IMAGE_CACHE_DIR: join(dataDir, 'images'),
+      ADMIN_PASSWORD: 'secret123',
+      SEED_DEMO_USER: 'false',
+      DEMO_AUTO_LOGIN: '',
+      // The key is saved on the settings page by the first test, not here.
+      GOOGLE_BOOKS_API_KEY: '',
+      GOOGLE_BOOKS_BASE_URL: `http://127.0.0.1:${catalogPort}/books/v1`,
+      AUDIOBOOK_BASE_URL: `http://127.0.0.1:${catalogPort}/search`,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  server.stdout.resume()
+  server.stderr.resume()
+
+  await waitForHealth()
+
+  const login = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'secret123' }),
+  })
+  cookie = (login.headers.getSetCookie?.()[0] ?? login.headers.get('set-cookie')).split(';')[0]
+})
+
+after(() => {
+  server?.kill('SIGTERM')
+  catalog?.close()
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true })
+})
+
+test('the Google Books key is saved under General API keys', async () => {
+  const saved = await postForm('/settings', {
+    settingsSection: 'general',
+    settingsTab: 'general',
+    googleBooksApiKey: GOOGLE_KEY,
+  })
+  assert.ok([302, 303].includes(saved.status), `expected a redirect, got ${saved.status}`)
+
+  const html = await (await get('/settings?tab=general')).text()
+  assert.match(html, /<legend>API keys<\/legend>/)
+  assert.match(html, /name="googleBooksApiKey"/)
+  assert.match(html, new RegExp(`value="${GOOGLE_KEY}"`))
+
+  const integrations = await (await get('/settings?tab=integrations')).text()
+  assert.doesNotMatch(integrations, /name="googleBooksApiKey"/)
+
+  const health = await (await fetch(`${baseUrl}/api/v1/health`)).json()
+  assert.equal(health.books, true)
+})
+
+test('the Books tab fills itself from Google Books without Readarr', async () => {
+  const html = await (await get('/books')).text()
+
+  assert.equal(catalog.lastQuery, 'subject:fiction')
+  assert.match(html, /Dune Messiah/)
+  assert.match(html, /A Cook Book/)
+  assert.match(html, /<span class="tab-label">Books<\/span>/)
+  // The shelf carries its sections in Browse and a Request button on a card,
+  // with no label saying which catalogue supplied the row.
+  assert.match(html, /class="browse-nav"/)
+  assert.match(html, /href="\/books\?type=book"/)
+  assert.match(html, /href="\/books\?type=audiobook"/)
+  assert.match(html, /Recommendations/)
+  assert.match(html, /action="\/media\/\d+\/request"/)
+  assert.doesNotMatch(html, /Google Books<\/a>/)
+  // The cover link Google sends over http is upgraded.
+  assert.match(html, /https:\/\/books\.example\/dune\.jpg/)
+})
+
+test('a search brings in audiobooks from Apple Books', async () => {
+  const html = await (await get('/books?q=Dune')).text()
+
+  assert.equal(catalog.lastAudioQuery, 'Dune')
+  assert.match(html, /Dune \(Unabridged\)/)
+  assert.match(html, /Audiobook · Frank Herbert/)
+  assert.doesNotMatch(html, /Apple Books<\/a>/)
+  // A book from an earlier browse does not survive a search that does not name it.
+  assert.doesNotMatch(html, /A Cook Book/)
+})
+
+test('the pager moves the shelf and the load-more button is gone', async () => {
+  const first = await (await get('/books?q=Saga')).text()
+
+  // The first answer holds 40 rows; the newest book of the 60 is still to come.
+  assert.doesNotMatch(first, /Saga Volume 60/)
+  assert.doesNotMatch(first, /Load more results/)
+  assert.doesNotMatch(first, /href="\/books\?q=Saga&pages=2"/)
+
+  const second = await (await get('/books?q=Saga&pages=2')).text()
+  assert.match(second, /Saga Volume 60/)
+  assert.doesNotMatch(second, /Load more results/)
+
+  // A section change keeps the pages the shelf has loaded.
+  assert.match(second, /href="\/books\?q=Saga&type=book&pages=2"/)
+  assert.match(second, /name="pages" value="2"/)
+  // The pager that replaces the button sits in the center of the page.
+  assert.match(second, /class="pager pager-center"/)
+})
+
+test('the Books page switches between ebooks and audiobooks from Browse', async () => {
+  const all = await (await get('/books?q=Dune')).text()
+  assert.match(all, /href="\/books\?q=Dune&type=book"/)
+  assert.match(all, /href="\/books\?q=Dune&type=audiobook"/)
+  assert.match(all, /class="browse-nav"/)
+  assert.match(all, /class="filter-rail"/)
+  assert.match(all, /name="type"/)
+
+  const onlyAudio = await (await get('/books?q=Dune&type=audiobook')).text()
+  assert.match(onlyAudio, /<h1>Audiobooks<\/h1>/)
+  assert.match(onlyAudio, /Dune \(Unabridged\)/)
+  assert.doesNotMatch(onlyAudio, /<a class="media-title"[^>]*>Dune<\/a>/)
+
+  const onlyBooks = await (await get('/books?q=Dune&type=book')).text()
+  assert.match(onlyBooks, /<h1>Ebooks<\/h1>/)
+  assert.match(onlyBooks, /<a class="media-title"[^>]*>Dune<\/a>/)
+  assert.doesNotMatch(onlyBooks, /Dune \(Unabridged\)/)
+})
+
+test('book covers from Google and Apple are allowed by the page policy', async () => {
+  const response = await get('/books')
+  assert.match(response.headers.get('content-security-policy'), /img-src 'self' data: https:/)
+})
+
+test('the book API and detail page read the same catalogue', async () => {
+  const books = await (await get('/api/v1/media?type=book&limit=100')).json()
+  const dune = books.results.find((item) => item.title === 'Dune')
+  assert.ok(dune, 'Dune should be in the book catalogue')
+  assert.equal(dune.catalogId, 'volume-dune')
+  assert.equal(dune.mediaType, 'book')
+
+  const detail = await (await get(`/media/${dune.id}`)).text()
+  assert.match(detail, /Open on Google Books/)
+  assert.match(detail, /Catalogue/)
+  assert.match(detail, /Publisher/)
+  assert.match(detail, /Chilton/)
+  assert.match(detail, /412 pages/)
+  // The page mirrors a film page: the request is the main action, and the
+  // author's other books sit under it.
+  assert.match(detail, /Request book/)
+  assert.match(detail, /More by <a class="inline-link" href="\/books\/author\?name=Frank%20Herbert">Frank Herbert<\/a>/)
+  assert.match(detail, /Dune Messiah/)
+
+  const audio = await (await get('/api/v1/media?type=audiobook&limit=100')).json()
+  const audiobook = audio.results.find((item) => item.title === 'Dune (Unabridged)')
+  assert.ok(audiobook, 'the audiobook should be in the catalogue')
+  assert.equal(audiobook.catalogId, '1565808256')
+
+  const audioDetail = await (await get(`/media/${audiobook.id}`)).text()
+  assert.match(audioDetail, /Open on Apple Books/)
+})
+
+test('the API search imports books too, so the television sees them', async () => {
+  const data = await (await get('/api/v1/search?type=book&query=Dune')).json()
+  assert.ok(data.results.some((item) => item.title === 'Dune'))
+})
+
+test('the API search matches the author and keeps audiobooks in an all-search', async () => {
+  const byAuthor = await (await get('/api/v1/search?type=book&query=Frank%20Herbert')).json()
+  assert.ok(byAuthor.results.some((item) => item.title === 'Dune'))
+
+  const all = await (await get('/api/v1/search?type=all&query=Dune')).json()
+  assert.ok(all.results.some((item) => item.mediaType === 'book'))
+  assert.ok(all.results.some((item) => item.mediaType === 'audiobook'))
+})
+
+test('an unreleased book reaches the calendar', async () => {
+  const html = await (await get('/calendar?month=2027-01')).text()
+  assert.match(html, /Dune Messiah/)
+  assert.match(html, /cal-item-book/)
+})
+
+test('a catalogue card files a request like any other title', async () => {
+  const books = await (await get('/api/v1/media?type=book&limit=100')).json()
+  const dune = books.results.find((item) => item.title === 'Dune')
+  assert.ok(dune, 'Dune should be in the book catalogue')
+
+  const shelf = await (await get('/books?q=Dune')).text()
+  assert.match(shelf, new RegExp(`action="/media/${dune.id}/request"`))
+  assert.doesNotMatch(shelf, />Google Books</)
+
+  const created = await fetch(`${baseUrl}/api/v1/request`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({ mediaId: dune.id }),
+  })
+  assert.equal(created.status, 201)
+  // Readarr is not set up in this suite, so the request is approved and waits
+  // for a librarian instead of being refused.
+  assert.equal((await created.json()).request.status, MediaRequestStatus.APPROVED)
+
+  const detail = await (await get(`/media/${dune.id}`)).text()
+  assert.match(detail, /Requested/)
+
+  // The Recommendations section follows the author of that request.
+  const suggestions = await (await get('/books?section=recommendations')).text()
+  assert.match(suggestions, /Book recommendations/)
+  assert.match(suggestions, /<h1>Book recommendations<\/h1>/)
+  // Dune was asked for, so only the author's other book is suggested.
+  assert.match(suggestions, /class="media-title" href="\/media\/\d+">Dune Messiah/)
+  assert.doesNotMatch(suggestions, /class="media-title" href="\/media\/\d+">Dune<\/a>/)
+})
+
+test('a bad key shows a readable error instead of a broken shelf', async () => {
+  await postForm('/settings', {
+    settingsSection: 'general',
+    settingsTab: 'general',
+    googleBooksApiKey: 'wrong-key',
+  })
+
+  // The first import for this query was cached under the working key, so a new
+  // word forces a fresh call to the stand-in.
+  const html = await (await get('/books?q=Horror')).text()
+  assert.match(html, /Google Books: API key not valid/)
+  assert.match(html, /<h1>Books<\/h1>/)
+  assert.match(html, /No book matches these filters/)
+
+  // Restore the key for any later test.
+  await postForm('/settings', {
+    settingsSection: 'general',
+    settingsTab: 'general',
+    googleBooksApiKey: GOOGLE_KEY,
+  })
+})
+
+test('a series without volume numbers names the run and lists every book', async () => {
+  await (await get('/books?q=Unfortunate')).text()
+
+  const books = await (await get('/api/v1/media?type=book&limit=100')).json()
+  const first = books.results.find(
+    (item) => item.title === 'The Bad Beginning (A Series of Unfortunate Events)'
+  )
+  const second = books.results.find(
+    (item) => item.title === 'The Reptile Room (A Series of Unfortunate Events)'
+  )
+  assert.ok(first && second, 'both volumes should reach the shelf')
+
+  const detail = await (await get(`/media/${first.id}`)).text()
+  // The bracket names the whole run, not only its first word.
+  assert.match(detail, />A Series of Unfortunate Events</)
+  // The card shows the collection of the book on screen: its 1999 printing.
+  assert.match(detail, /2 books · 1999 collection/)
+  assert.match(detail, /The Reptile Room/)
+  assert.doesNotMatch(detail, /The Wide Window/)
+  assert.doesNotMatch(detail, /2026 collection/)
+
+  // The 2026 reprint is its own collection, so its page lists only that set.
+  const reprint = books.results.find(
+    (item) => item.title === 'The Wide Window (A Series of Unfortunate Events)'
+  )
+  const reprintDetail = await (await get(`/media/${reprint.id}`)).text()
+  assert.match(reprintDetail, /2 books · 2026 collection/)
+  assert.match(reprintDetail, /The Miserable Mill/)
+  assert.doesNotMatch(reprintDetail, /The Reptile Room/)
+  // A limited printing of this book sits at the bottom of the page instead.
+  assert.match(detail, /Other editions of this book/)
+  assert.match(detail, /class="book-editions panel"[\s\S]*The Bad Beginning Rare Edition/)
+  assert.doesNotMatch(detail, /Editions &amp; collections/)
+})
+
+test('a series page lists every volume and requests one or all', async () => {
+  await (await get('/books?q=Testing Saga')).text()
+
+  const books = await (await get('/api/v1/media?type=book&limit=100')).json()
+  const first = books.results.find((item) => item.title === 'The Testing Saga (The Testing Saga, #1)')
+  const second = books.results.find((item) => item.title === 'The Testing Saga (The Testing Saga, #2)')
+  assert.ok(first && second, 'both volumes should reach the shelf')
+
+  const detail = await (await get(`/media/${first.id}`)).text()
+  // The series sits beside the book like a film's collection: every volume
+  // with a tick, and one button for the ticked books.
+  assert.match(detail, /class="collection-side panel book-series"/)
+  assert.match(detail, />The Testing Saga</)
+  assert.match(detail, /2 books in this series/)
+  assert.match(detail, /data-select-all/)
+  assert.match(detail, /action="\/books\/series\/request"/)
+  assert.match(detail, /Request selected/)
+  assert.match(detail, /This book/)
+  assert.equal((detail.match(/name="ids"/g) ?? []).length, 2)
+
+  // "Request all" asks for the other volume, not the book already open.
+  const filed = await postForm('/books/series/request', {
+    seriesId: String(first.id),
+    all: '1',
+    returnTo: `/media/${first.id}`,
+  })
+  assert.ok([302, 303].includes(filed.status), `expected a redirect, got ${filed.status}`)
+  const notice = new URL(filed.headers.get('location'), baseUrl).searchParams.get('notice')
+  assert.equal(notice, '1 of 1 book requested')
+
+  const after = await (await get(`/media/${first.id}`)).text()
+  // The series row now reads as requested, so the tick is locked.
+  assert.match(after, /· Requested/)
+  assert.match(after, /disabled data-series-book/)
+})
+
+test('a page view does not overwrite a catalogue row linked to a library', async () => {
+  const db = new DatabaseSync(join(dataDir, 'db.sqlite'))
+  let rowId
+  try {
+    const row = db.prepare('SELECT id FROM media WHERE catalog_id = ? AND media_type = ?').get('volume-cook', 'book')
+    assert.ok(row, 'the cook book should be on the shelf already')
+    rowId = row.id
+    db.prepare('UPDATE media SET title = ?, external_id = ?, status = ? WHERE id = ?').run(
+      'A Cook Book (library edit)',
+      'shelf-42',
+      5,
+      rowId
+    )
+  } finally {
+    db.close()
+  }
+
+  await (await get('/books?q=cook')).text()
+
+  const check = new DatabaseSync(join(dataDir, 'db.sqlite'))
+  try {
+    const row = check.prepare('SELECT title, external_id, status FROM media WHERE id = ?').get(rowId)
+    assert.equal(row.title, 'A Cook Book (library edit)')
+    assert.equal(row.external_id, 'shelf-42')
+    assert.equal(row.status, 5)
+  } finally {
+    check.close()
+  }
+})

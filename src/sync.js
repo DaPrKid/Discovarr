@@ -1,7 +1,7 @@
-import { MediaRequestStatus, MediaStatus } from './constants.js'
+import { MediaRequestStatus, MediaStatus, MediaType } from './constants.js'
 import * as store from './db.js'
 import { pushLater } from './push.js'
-import { fetchLibrary, serviceSummary } from './services.js'
+import { fetchLibrary, fetchShelfarrLibrary, hashId, matchKey, serviceSummary } from './services.js'
 
 let running = false
 let lastRun = null
@@ -28,7 +28,17 @@ function applyLibraryItem(item) {
 }
 
 function applyLibraryItemNow(item) {
-  let media = store.getMediaByTmdb(item.tmdbId, item.mediaType)
+  // A catalogue book asked for through Readarr stores the Readarr book id as
+  // its external id, and Readarr returns that same id as tmdbId on its shelf.
+  // Find the requested row first so it is updated instead of duplicated.
+  const bookLike = item.mediaType === MediaType.BOOK || item.mediaType === MediaType.AUDIOBOOK
+  const native = bookLike ? store.getMediaByTmdb(item.tmdbId, item.mediaType) : null
+  let media = bookLike ? store.getMediaByExternalId(item.tmdbId, item.mediaType) : null
+  if (!media) media = native
+  // A catalogue book Readarr already held can leave its own Readarr row beside
+  // the linked catalogue row. The second row keeps the same status and also
+  // closes its requests, so the book does not read as missing on the shelf.
+  const duplicate = bookLike && native && media && native.id !== media.id ? native : null
   let updated = false
 
   if (!media) {
@@ -36,9 +46,44 @@ function applyLibraryItemNow(item) {
       tmdbId: item.tmdbId,
       mediaType: item.mediaType,
       title: item.title,
+      overview: item.overview,
+      author: item.author ?? '',
       releaseDate: item.releaseDate,
+      genres: item.genres ?? [],
+      posterPath: item.posterPath ?? null,
       seasons: (item.seasons ?? []).map((season) => ({ seasonNumber: season.seasonNumber })),
     })
+    updated = true
+  } else if (item.mediaType === MediaType.BOOK) {
+    // Title, author, genres and the cover all live on the Readarr side, so a
+    // later edit there has to reach the shelf the pages read.
+    const changed =
+      media.title !== item.title ||
+      (media.overview ?? '') !== (item.overview ?? '') ||
+      (media.author ?? '') !== (item.author ?? '') ||
+      (media.releaseDate ?? null) !== (item.releaseDate ?? null) ||
+      JSON.stringify(media.genres ?? []) !== JSON.stringify(item.genres ?? []) ||
+      Boolean(item.posterPath && media.posterPath !== item.posterPath)
+
+    if (changed) {
+      store.upsertTmdbMedia({
+        ...item,
+        // Keep the row's own catalogue id and Google Books fields when the
+        // shelf copy is a Readarr row linked to a catalogue book.
+        tmdbId: media.tmdbId,
+        mediaType: media.mediaType,
+        posterPath: item.posterPath ?? media.posterPath,
+        publisher: item.publisher ?? media.publisher ?? '',
+        pageCount: item.pageCount ?? media.pageCount ?? null,
+        catalogId: item.catalogId ?? media.catalogId ?? '',
+        seasons: [],
+      })
+      updated = true
+    }
+  } else if (item.posterPath && media.posterPath !== item.posterPath) {
+    // A seeded or imported row can gain artwork later; fill it without
+    // touching the rest of the row.
+    store.setMediaArtwork(media.id, item.posterPath, item.backdropPath ?? null)
     updated = true
   }
 
@@ -60,6 +105,26 @@ function applyLibraryItemNow(item) {
 
   store.setMediaSyncedAt(media.id, new Date().toISOString())
 
+  let { completed, watched } = completeRequests(media, item, wasAvailable)
+
+  if (duplicate) {
+    const duplicateWasAvailable = duplicate.status === MediaStatus.AVAILABLE
+    if (duplicate.status !== item.status) store.setMediaStatus(duplicate.id, item.status)
+    store.setMediaSyncedAt(duplicate.id, new Date().toISOString())
+    const extra = completeRequests(duplicate, item, duplicateWasAvailable)
+    completed += extra.completed
+    watched += extra.watched
+  }
+
+  return { updated, completed, watched }
+}
+
+/**
+ * Closes the requests and tells the watchers when a title reaches the library.
+ * The *arr sync and the Shelfarr sync both end here, so a book that arrives
+ * either way is reported the same.
+ */
+function completeRequests(media, item, wasAvailable) {
   // Complete active requests whose content is now in the library.
   let completed = 0
   for (const request of store.listRequestsForMedia(media.id)) {
@@ -97,7 +162,7 @@ function applyLibraryItemNow(item) {
   // the library notifies everybody who saved it.
   let watched = 0
   if (item.status === MediaStatus.AVAILABLE && !wasAvailable) {
-    for (const watcher of store.listWatchers(item.tmdbId, item.mediaType)) {
+    for (const watcher of store.listWatchers(media.tmdbId, media.mediaType)) {
       store.createNotification({
         userId: watcher.userId,
         kind: 'available',
@@ -115,7 +180,61 @@ function applyLibraryItemNow(item) {
     }
   }
 
-  return { updated, completed, watched }
+  return { completed, watched }
+}
+
+/** A stable negative id for a Shelfarr book Discovarr has never seen. */
+function shelfarrMediaId(item) {
+  return hashId(`shelfarr:${item.shelfarrId ?? item.title}`)
+}
+
+/**
+ * The Discovarr row for a Shelfarr book: the row the request was sent from,
+ * then a row with the same title and author, and otherwise nothing.
+ */
+function findShelfarrMedia(item) {
+  const byId = store.getMediaByExternalId(item.shelfarrId, item.mediaType)
+  if (byId) return byId
+
+  const wanted = matchKey(item.title)
+  if (!wanted) return null
+
+  const author = matchKey(String(item.author ?? '').split(',')[0])
+  const candidates = store
+    .listMedia({ type: item.mediaType })
+    .filter((media) => matchKey(media.title) === wanted)
+
+  if (candidates.length === 0) return null
+  if (!author) return candidates[0]
+  return candidates.find((media) => matchKey(media.author).includes(author)) ?? null
+}
+
+function applyShelfarrItem(item) {
+  return store.withTransaction(() => applyShelfarrItemNow(item))
+}
+
+function applyShelfarrItemNow(item) {
+  const existing = findShelfarrMedia(item)
+  // A book added straight in Shelfarr has no Discovarr row yet. It gets one
+  // with a negative id, the way a catalogue row does, so the shelf shows it.
+  const media =
+    existing ??
+    store.upsertTmdbMedia({
+      tmdbId: shelfarrMediaId(item),
+      mediaType: item.mediaType,
+      title: item.title,
+      author: item.author,
+      overview: item.overview,
+      releaseDate: item.releaseDate,
+      genres: [],
+    })
+
+  const wasAvailable = media.status === MediaStatus.AVAILABLE
+  if (!wasAvailable) store.setMediaStatus(media.id, MediaStatus.AVAILABLE)
+  store.setMediaSyncedAt(media.id, new Date().toISOString())
+
+  const { completed, watched } = completeRequests(media, item, wasAvailable)
+  return { updated: !existing || !wasAvailable, completed, watched }
 }
 
 export async function syncLibrary({ actorId = null } = {}) {
@@ -125,7 +244,7 @@ export async function syncLibrary({ actorId = null } = {}) {
   const summary = { started: new Date().toISOString(), services: {}, updated: 0, completed: 0, watched: 0, errors: [] }
 
   try {
-    for (const kind of ['radarr', 'sonarr']) {
+    for (const kind of ['radarr', 'sonarr', 'readarr', 'shelfarr']) {
       const service = serviceSummary(kind)
       if (!service.enabled || !service.configured) {
         summary.services[kind] = 'skipped'
@@ -133,11 +252,14 @@ export async function syncLibrary({ actorId = null } = {}) {
       }
 
       try {
-        const items = await fetchLibrary(kind)
-        summary.services[kind] = `${items.length} items`
+        // Shelfarr answers with the books that have a file, so every row it
+        // sends is available; the *arr services send their whole library.
+        const shelfarr = kind === 'shelfarr'
+        const items = shelfarr ? await fetchShelfarrLibrary() : await fetchLibrary(kind)
+        summary.services[kind] = `${items.length} ${shelfarr ? 'books' : 'items'}`
 
         for (const item of items) {
-          const result = applyLibraryItem(item)
+          const result = shelfarr ? applyShelfarrItem(item) : applyLibraryItem(item)
           if (result.updated) summary.updated += 1
           summary.completed += result.completed
           summary.watched += result.watched
@@ -187,7 +309,7 @@ export function startSyncScheduler() {
     // decides when to try again, so a restart loop cannot spin.
     if (nextAttemptAt && Date.now() < Date.parse(nextAttemptAt)) return
 
-    const ready = ['radarr', 'sonarr'].some((kind) => {
+    const ready = ['radarr', 'sonarr', 'readarr', 'shelfarr'].some((kind) => {
       const service = serviceSummary(kind)
       return service.enabled && service.configured
     })

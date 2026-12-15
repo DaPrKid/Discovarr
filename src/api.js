@@ -13,6 +13,7 @@ import {
   sessionCookie,
   sessionToken,
 } from './auth.js'
+import { bookCatalogConfigured, importBookCatalog } from './bookcatalog.js'
 import { APP_VERSION, MediaType, Permission, TokenScope } from './constants.js'
 import {
   approveRequest,
@@ -40,7 +41,7 @@ import { searchTmdb, tmdbConfigured } from './tmdb.js'
 import { syncLibrary, syncState } from './sync.js'
 
 function parseType(value) {
-  return value === MediaType.MOVIE || value === MediaType.TV ? value : 'all'
+  return [MediaType.MOVIE, MediaType.TV, MediaType.BOOK, MediaType.AUDIOBOOK].includes(value) ? value : 'all'
 }
 
 /**
@@ -76,6 +77,10 @@ export function registerApiRoutes(router) {
       media: store.listMedia({}).length,
       setupRequired: store.countUsers() === 0,
       tmdb: tmdbConfigured() ? 'configured' : 'offline',
+      // Public on purpose: the television asks this before it signs in, and a
+      // non-admin cannot read /api/v1/settings. It says only that the shelf is
+      // switched on, never the URL or key.
+      books: serviceSummary('readarr').enabled || serviceSummary('shelfarr').enabled || bookCatalogConfigured(),
       sync: syncState().lastRun,
     })
   })
@@ -134,12 +139,45 @@ export function registerApiRoutes(router) {
   })
 
   router.get('/api/v1/search', async ({ req, res, url }) => {
-    requireUser(req)
-
+    const user = requireUser(req)
     const query = url.searchParams.get('query') ?? ''
     if (!query) return sendJson(res, 200, { results: [] })
 
-    const results = await searchTmdb(query, parseType(url.searchParams.get('type')))
+    const type = parseType(url.searchParams.get('type'))
+    const bookType = type === MediaType.BOOK || type === MediaType.AUDIOBOOK
+
+    // Books are not on TMDB. Searching them means the local shelf, which the
+    // Readarr sync or the Google Books catalogue fills; an "everything" search
+    // adds both book formats to the TMDB results.
+    if (bookType || type === 'all') {
+      if (bookCatalogConfigured()) await importBookCatalog({ query }).catch(() => {})
+    }
+    if (bookType) {
+      const results = getCatalog({ type, query, userId: user.id })
+      return sendJson(res, 200, { results })
+    }
+
+    // Without a TMDB key the catalog is still a usable answer; asking TMDB
+    // would turn every search on an offline install into an error.
+    if (!tmdbConfigured()) {
+      return sendJson(res, 200, { results: getCatalog({ type, query, userId: user.id }) })
+    }
+
+    const results = await searchTmdb(query, type)
+    if (type === 'all') {
+      const books = [
+        ...getCatalog({ type: MediaType.BOOK, query, userId: user.id }),
+        ...getCatalog({ type: MediaType.AUDIOBOOK, query, userId: user.id }),
+      ]
+      const seen = new Set(results.map((item) => `${item.mediaType}:${item.tmdbId}`))
+      for (const book of books) {
+        const key = `${book.mediaType}:${book.tmdbId}`
+        if (!seen.has(key)) {
+          seen.add(key)
+          results.push(book)
+        }
+      }
+    }
     sendJson(res, 200, { results })
   })
 
@@ -256,7 +294,12 @@ export function registerApiRoutes(router) {
     requirePermission(req, Permission.MANAGE_SETTINGS, 'Changing settings requires permission')
     sendJson(res, 200, {
       settings: store.getSettings(),
-      services: { sonarr: serviceSummary('sonarr'), radarr: serviceSummary('radarr') },
+      services: {
+        sonarr: serviceSummary('sonarr'),
+        radarr: serviceSummary('radarr'),
+        readarr: serviceSummary('readarr'),
+        shelfarr: serviceSummary('shelfarr'),
+      },
       sync: syncState(),
     })
   })
@@ -274,6 +317,7 @@ export function registerApiRoutes(router) {
         notifications: body.notifications ?? {},
         radarr: body.radarr ?? {},
         sonarr: body.sonarr ?? {},
+        readarr: body.readarr ?? {},
       },
       actor
     )
@@ -325,7 +369,7 @@ export function registerApiRoutes(router) {
   router.get('/api/v1/services/:kind/options', async ({ req, res, params }) => {
     requirePermission(req, Permission.MANAGE_SETTINGS, 'Changing settings requires permission')
 
-    if (!['sonarr', 'radarr'].includes(params.kind)) throw new HttpError(404, 'Unknown service')
+    if (!['sonarr', 'radarr', 'readarr'].includes(params.kind)) throw new HttpError(404, 'Unknown service')
 
     try {
       sendJson(res, 200, await serviceOptions(params.kind))

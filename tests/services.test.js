@@ -391,15 +391,20 @@ test('settings is split into tabs', async () => {
 
   const general = await get('general')
   assert.match(general, /TMDB API key/)
+  assert.match(general, /<legend>API keys<\/legend>/)
+  assert.match(general, /Google Books API key/)
+  assert.match(general, /Your API tokens/)
+  assert.match(general, /<legend>Streaming services<\/legend>/)
   assert.match(general, /data-theme-picker/)
   assert.doesNotMatch(general, /Radarr profiles/)
+  assert.doesNotMatch(general, /href="\/settings\?tab=tokens"/)
 
   const integrations = await get('integrations')
   assert.match(integrations, /Radarr profiles/)
   assert.doesNotMatch(integrations, /TMDB API key/)
-
-  const tokens = await get('tokens')
-  assert.match(tokens, /Your API tokens/)
+  assert.doesNotMatch(integrations, /name="googleBooksApiKey"/)
+  assert.doesNotMatch(integrations, /<h2[^>]*>Your API tokens<\/h2>/)
+  assert.doesNotMatch(integrations, /action="\/settings\/tokens"/)
 
   const users = await get('users')
   assert.match(users, /Add a user/)

@@ -37,12 +37,15 @@ import dev.daprkid.discovarrtv.ui.TvButton
 @Composable
 fun CalendarScreen(client: DiscovarrClient, onOpen: (Media) -> Unit) {
     var month by remember { mutableStateOf<String?>(null) }
+    // Pressing This month while it already *is* this month changes nothing in
+    // `month`, so the effect never re-ran. The counter gives it a new key.
+    var reload by remember { mutableStateOf(0) }
     var data by remember { mutableStateOf<CalendarMonth?>(null) }
     var loading by remember { mutableStateOf(true) }
     var status by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
 
-    LaunchedEffect(month) {
+    LaunchedEffect(month, reload) {
         loading = true
         try {
             data = client.calendar(month)
@@ -87,7 +90,14 @@ fun CalendarScreen(client: DiscovarrClient, onOpen: (Media) -> Unit) {
                             tone = Palette.SurfaceHigh,
                         )
                     }
-                    TvButton(label = "This month", onClick = { month = null }, tone = Palette.SurfaceHigh)
+                    TvButton(
+                        label = "This month",
+                        onClick = {
+                            month = null
+                            reload += 1
+                        },
+                        tone = Palette.SurfaceHigh,
+                    )
                     data?.next?.let { next ->
                         TvButton(
                             label = "$next →",
@@ -132,7 +142,12 @@ fun CalendarScreen(client: DiscovarrClient, onOpen: (Media) -> Unit) {
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Text(
-                                    if (entry.mediaType == "tv") "Series" else "Film",
+                                    when (entry.mediaType) {
+                                        "tv" -> "Series"
+                                        "book" -> "Book"
+                                        "audiobook" -> "Audiobook"
+                                        else -> "Film"
+                                    },
                                     style = Palette.Chip,
                                 )
                                 if (entry.inLibrary) {

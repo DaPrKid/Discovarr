@@ -213,7 +213,10 @@ h2 {
   display: flex;
   align-items: center;
   gap: 24px;
-  padding: 14px 28px;
+  /* Installed on an iPhone the page starts at y=0 under the clock, because the
+     status bar is black-translucent, so the bar itself keeps clear of it. */
+  padding: calc(14px + env(safe-area-inset-top)) max(28px, env(safe-area-inset-right)) 14px
+    max(28px, env(safe-area-inset-left));
   border-bottom: 1px solid var(--line);
   background: var(--topbar);
   backdrop-filter: blur(10px);
@@ -1959,6 +1962,65 @@ code {
   }
 }
 
+/* --- books -------------------------------------------------------------- */
+
+/* The shelf shows two rows of covers that fill the window, so a page reads at
+   a glance and the pager moves to the next set. */
+.books-page {
+  container-type: inline-size;
+}
+
+.books-page .page-head {
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+
+.books-page .page-head h1 {
+  margin: 0;
+}
+
+.books-page .search {
+  width: min(100%, 560px);
+}
+
+.books-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 16px;
+}
+
+.books-grid .media-body {
+  justify-items: center;
+  text-align: center;
+}
+
+.pager-center {
+  justify-content: center;
+  gap: 22px;
+}
+
+/* A series cover is small in the side card, the same size as a film's. */
+.collection-poster .poster {
+  width: 38px;
+  height: 57px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+}
+
+.collection-poster .poster span {
+  font-size: 0.62rem;
+}
+
+.book-more {
+  margin-top: 26px;
+}
+
+.book-more .section-title {
+  margin: 0 0 12px;
+}
+
 /* --- people ------------------------------------------------------------- */
 
 .person-head {
@@ -2087,6 +2149,37 @@ a.cast:hover strong {
   gap: 10px;
   max-height: 58vh;
   overflow-y: auto;
+}
+
+/* A long book series scrolls inside its card, so the page stays in place. */
+.book-series .series-scroll {
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.book-series .collection-parts {
+  max-height: none;
+  overflow: visible;
+}
+
+/* Other printings of the book sit at the bottom of its page. */
+.book-editions {
+  display: grid;
+  gap: 12px;
+}
+
+.edition-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+/* A badge in the book body keeps its own width instead of stretching. */
+.detail-body > .badge {
+  justify-self: start;
 }
 
 .collection-part {
@@ -2231,6 +2324,11 @@ a.cast:hover strong {
   .collection-parts {
     max-height: none;
   }
+
+  .book-series .series-scroll {
+    max-height: none;
+    overflow: visible;
+  }
 }
 
 /* --- Notifications, preferences and bulk request actions (0.12.0) --- */
@@ -2321,6 +2419,28 @@ fieldset.plain {
 .watch-list {
   display: grid;
   gap: 0.6rem;
+}
+
+.watch-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.9rem 0 1rem;
+}
+
+.watch-tab {
+  padding: 0.35rem 0.85rem;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  color: inherit;
+  font-size: 0.85rem;
+  text-decoration: none;
+}
+
+.watch-tab.is-active {
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
 }
 
 .watch-row {
@@ -2422,6 +2542,11 @@ fieldset.plain {
 
 .cal-item-movie {
   border-left: 2px solid var(--accent);
+}
+
+/* Books sit beside films and series on the month grid. */
+.cal-item-book {
+  border-left: 2px solid var(--warn);
 }
 
 .cal-item:hover {
@@ -2819,6 +2944,8 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
   right: 0;
   z-index: 40;
   width: min(340px, calc(100vw - 32px));
+  max-height: calc(100dvh - 72px - env(safe-area-inset-bottom));
+  overflow: auto;
   padding: 14px 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -2997,7 +3124,8 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
   .topbar {
     flex-wrap: nowrap;
     gap: 10px;
-    padding: 10px 14px;
+    padding: calc(10px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px
+      max(14px, env(safe-area-inset-left));
   }
 
   .topbar .nav { display: none; }
@@ -3013,7 +3141,8 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: 1fr;
-    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    padding: 6px max(6px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom))
+      max(6px, env(safe-area-inset-left));
     border-top: 1px solid var(--line);
     background: var(--topbar);
     backdrop-filter: blur(14px);
@@ -3074,7 +3203,9 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
 
   /* Clear the bar, and the home indicator under it. */
   .page,
-  .page:has(> .discover) { padding-bottom: calc(92px + env(safe-area-inset-bottom)); }
+  /* The two sheet toggles are fixed above the tab bar and are 44px tall, so the
+     last row clears them instead of ending underneath. */
+  .page:has(> .discover) { padding-bottom: calc(130px + env(safe-area-inset-bottom)); }
 
   .page-head { gap: 12px; }
 }
@@ -3101,8 +3232,13 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
 
   .chip,
   .link { display: inline-flex; align-items: center; }
+  .bell,
   .panel-hide { width: 44px; height: 44px; }
   .tab { min-height: 48px; }
+  .rail-group > summary,
+  .menu-body a,
+  .menu-body .link { min-height: 44px; }
+  .rail-group > summary { padding: 10px 0; }
   .hover-card { display: none !important; }
   .search input[type='search'] { min-width: 0; }
 }
@@ -3335,7 +3471,7 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
 
   .browse-link {
     gap: 9px;
-    min-height: 38px;
+    min-height: 44px;
     padding: 8px 9px;
     border-radius: 9px;
     font-size: 0.86rem;

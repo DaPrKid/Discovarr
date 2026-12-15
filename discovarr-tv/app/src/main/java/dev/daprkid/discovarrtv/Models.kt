@@ -99,7 +99,7 @@ data class Media(
             overview = json.str("overview"),
             releaseDate = json.str("releaseDate"),
             posterPath = json.str("posterPath"),
-            creators = json.str("creators"),
+            creators = json.str("author") ?: json.str("creators"),
             statusId = json.optInt("status"),
             genres = json.stringList("genres"),
             seasonsCount = if (json.isNull("seasonsCount")) null else json.optInt("seasonsCount"),
@@ -236,6 +236,8 @@ data class ServerInfo(
     val setupRequired: Boolean,
     val tmdb: String,
     val mediaCount: Int,
+    /** Readarr is switched on, so the book shelf exists. */
+    val books: Boolean = false,
 ) {
     companion object {
         fun from(json: JSONObject) = ServerInfo(
@@ -243,6 +245,7 @@ data class ServerInfo(
             setupRequired = json.optBoolean("setupRequired"),
             tmdb = json.str("tmdb") ?: "offline",
             mediaCount = json.optInt("media"),
+            books = json.optBoolean("books"),
         )
     }
 }

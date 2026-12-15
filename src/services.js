@@ -1,7 +1,7 @@
 import { MediaStatus, MediaType } from './constants.js'
 import { getSetting, saveSettings } from './db.js'
 
-const LABELS = { sonarr: 'Sonarr', radarr: 'Radarr' }
+const LABELS = { sonarr: 'Sonarr', radarr: 'Radarr', readarr: 'Readarr' }
 const TIMEOUT_MS = 8000
 
 /** \"1|HD-1080p\" lines from older installs turned back into profiles. */
@@ -182,9 +182,12 @@ async function arrRequest(kind, path, { method = 'GET', body } = {}) {
     throw new Error(`${label} URL must be a valid http(s) address`)
   }
 
+  // Radarr and Sonarr speak /api/v3; Readarr kept /api/v1.
+  const apiBase = kind === 'readarr' ? '/api/v1' : '/api/v3'
+
   let response
   try {
-    response = await fetch(`${baseUrl}/api/v3${path}`, {
+    response = await fetch(`${baseUrl}${apiBase}${path}`, {
       method,
       headers: {
         accept: 'application/json',
@@ -283,13 +286,462 @@ async function existingEntry(kind, tmdbId) {
   return match && Number(match.id) > 0 ? match : null
 }
 
+/** The book Readarr's lookup calls the same title, allowing for a subtitle. */
+function pickBook(results, title) {
+  const list = Array.isArray(results) ? results : []
+  const wanted = String(title ?? '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  return (
+    list.find(
+      (entry) =>
+        String(entry.title ?? '')
+          .toLowerCase()
+          .replace(/\s+/g, ' ')
+          .trim() === wanted
+    ) ??
+    list.find((entry) => {
+      const found = String(entry.title ?? '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim()
+      return found && (found.includes(wanted) || wanted.includes(found))
+    }) ??
+    list[0] ??
+    null
+  )
+}
+
+/** A name or title reduced to the words a lookup compares. */
+export function matchKey(value) {
+  return String(value ?? '')
+    .toLowerCase()
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+/** A stable negative id for a row that has no TMDB or *arr id of its own. */
+export function hashId(value) {
+  let hash = 0x811c9dc5
+  for (const char of String(value)) {
+    hash ^= char.codePointAt(0)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return -(hash % 1_000_000_000) - 1
+}
+
+/** The author row Readarr already holds, matched on its name. */
+async function libraryAuthor(authorName) {
+  const authors = await arrRequest('readarr', '/author').catch(() => [])
+  const wanted = matchKey(authorName)
+  return (Array.isArray(authors) ? authors : []).find((entry) => matchKey(entry.authorName) === wanted) ?? null
+}
+
+/** A book Readarr already holds, matched on its title and author. */
+async function libraryBook(title, authorName) {
+  const books = await arrRequest('readarr', '/book').catch(() => [])
+  const wanted = matchKey(title)
+  const author = matchKey(authorName)
+  const list = (Array.isArray(books) ? books : []).filter((entry) => matchKey(entry.title) === wanted)
+  return list.find((entry) => matchKey(entry.authorTitle ?? entry.author?.authorName) === author) ?? list[0] ?? null
+}
+
+/** True when the service answered that it does not implement the call. */
+function notImplemented(error) {
+  return /HTTP (501|405)\b/.test(String(error?.message ?? ''))
+}
+
+/**
+ * Marks a book Readarr holds as wanted, then asks Readarr to search for it.
+ *
+ * Shelfarr's Readarr shim serves the shelf over GET only and answers HTTP 501
+ * to every write. The book is in the library there, so a refused write must
+ * not fail the request; it only means that no search starts.
+ */
+async function monitorHeldBook(bookId, detail) {
+  const book = await arrRequest('readarr', `/book/${bookId}`)
+
+  try {
+    await arrRequest('readarr', `/book/${bookId}`, { method: 'PUT', body: { ...book, monitored: true } })
+  } catch (error) {
+    if (!notImplemented(error)) throw error
+    return {
+      dispatched: true,
+      externalId: bookId,
+      detail: `${detail}. This Readarr does not accept changes, so the book is not monitored.`,
+    }
+  }
+
+  try {
+    await arrRequest('readarr', '/command', { method: 'POST', body: { name: 'BookSearch', bookIds: [bookId] } })
+  } catch (error) {
+    if (!notImplemented(error)) throw error
+    return {
+      dispatched: true,
+      externalId: bookId,
+      detail: `${detail}. This Readarr does not accept a search command.`,
+    }
+  }
+
+  return { dispatched: true, externalId: bookId, detail }
+}
+
+/**
+ * The author Readarr knows, added first when it has never seen them. A book
+ * cannot be added without an author row, and Readarr needs a metadata profile
+ * for the author even when the request never mentions one.
+ *
+ * An author already in the library is taken from there: Readarr's metadata
+ * server misses many authors and answers /author/lookup with HTTP 404, which
+ * used to fail the whole request.
+ */
+async function findOrAddAuthor(authorName, profile, rootFolder, known = null) {
+  const held = await libraryAuthor(authorName)
+  if (held) return held
+
+  let candidate =
+    known && (known.authorName || known.foreignAuthorId) ? known : null
+
+  if (!candidate) {
+    try {
+      const results = await arrRequest('readarr', `/author/lookup?term=${encodeURIComponent(authorName)}`)
+      const list = Array.isArray(results) ? results : []
+      candidate =
+        list.find((entry) => String(entry.authorName ?? '').toLowerCase() === authorName.toLowerCase()) ??
+        list[0] ??
+        null
+    } catch {
+      candidate = null
+    }
+  }
+
+  if (!candidate) {
+    throw new Error(
+      `Readarr did not find the author “${authorName}”. Add the author in Readarr, then press Retry.`
+    )
+  }
+
+  if (Number(candidate.id) > 0) return candidate
+
+  const metadata = await arrRequest('readarr', '/metadataprofile').catch(() => [])
+  const metadataProfileId = Array.isArray(metadata) ? Number(metadata[0]?.id) : 0
+  if (!metadataProfileId) throw new Error('Readarr needs a metadata profile to add an author')
+
+  return arrRequest('readarr', '/author', {
+    method: 'POST',
+    body: {
+      foreignAuthorId: candidate.foreignAuthorId,
+      authorName: candidate.authorName,
+      titleSlug: candidate.titleSlug,
+      images: candidate.images ?? [],
+      qualityProfileId: profile.profileId,
+      metadataProfileId,
+      rootFolderPath: rootFolder,
+      monitored: true,
+      monitorNewItems: 'none',
+      addOptions: { monitor: 'none', searchForMissingBooks: false },
+    },
+  })
+}
+
+/**
+ * A Google Books row has no Readarr id, so Readarr looks the book up by title
+ * and author and adds it. The request's profile and root folder apply.
+ */
+async function addCatalogueBook(media) {
+  const authorName = String(media.author ?? '').split(',')[0].trim()
+  if (!authorName) throw new Error('Readarr needs an author name to add this book')
+
+  // The shelf comes first: a book Readarr already holds is monitored without
+  // an author row, a profile or any metadata lookup.
+  const held = await libraryBook(media.title, authorName)
+  if (held) return monitorHeldBook(Number(held.id), `Already in Readarr (book id ${held.id})`)
+
+  // A catalogue title often carries its series in brackets, which confuses
+  // Readarr's metadata search, so the brackets are dropped from the term.
+  const searchTitle = bareTitle(media.title)
+  const answer = await arrRequest(
+    'readarr',
+    `/book/lookup?term=${encodeURIComponent(`${searchTitle} ${authorName}`)}`
+  ).catch(() => [])
+  const match = pickBook(answer, searchTitle) ?? pickBook(answer, media.title)
+
+  // A lookup answer with an id is a book Readarr holds: monitor it instead of
+  // adding a second copy.
+  if (match && Number(match.id) > 0) {
+    return monitorHeldBook(Number(match.id), `Already in Readarr (book id ${match.id})`)
+  }
+
+  const profile = resolveProfile('readarr')
+  if (!profile) throw new Error('Readarr needs a quality profile in settings')
+  const rootFolder = profile.rootFolder || serviceSummary('readarr').rootFolder
+  if (!rootFolder) throw new Error(`Readarr profile "${profile.name}" has no root folder`)
+
+  // The book lookup carries the author, so an author lookup is only the last
+  // resort for a book Readarr does not know yet.
+  const author = await findOrAddAuthor(authorName, profile, rootFolder, match?.author)
+  if (!match) throw new Error(`Readarr could not find “${media.title}”`)
+
+  let created
+  try {
+    created = await arrRequest('readarr', '/book', {
+      method: 'POST',
+      body: {
+        foreignBookId: match.foreignBookId,
+        title: match.title,
+        titleSlug: match.titleSlug,
+        authorId: author.id,
+        images: match.images ?? [],
+        monitored: true,
+        addOptions: { searchForNewBook: true },
+      },
+    })
+  } catch (error) {
+    if (notImplemented(error)) {
+      throw new Error(
+        `This Readarr does not accept new books. Add “${media.title}” in Readarr, then press Retry.`
+      )
+    }
+    throw error
+  }
+
+  return {
+    dispatched: true,
+    externalId: created.id ?? null,
+    detail: `Added to Readarr with "${profile.name}" (id ${created.id ?? '?'})`,
+  }
+}
+
+const SHELFARR_LABEL = 'Shelfarr'
+
+/** The Shelfarr base URL: its web address, with any /api suffix removed. */
+function shelfarrBase() {
+  const url = String(serviceSummary('shelfarr').url ?? '').trim()
+  if (!url) throw new Error(`${SHELFARR_LABEL} URL is required`)
+
+  try {
+    const parsed = new URL(url)
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('unsupported protocol')
+    const basePath = parsed.pathname.replace(/\/+$/, '').replace(/\/api(\/v1)?$/i, '')
+    return `${parsed.origin}${basePath}`
+  } catch {
+    throw new Error(`${SHELFARR_LABEL} URL must be a valid http(s) address`)
+  }
+}
+
+/**
+ * A call to Shelfarr's own API under /api. Its token is a Bearer token, not a
+ * Readarr API key. `/api/v1` is Shelfarr's read-only Readarr shim, so the book
+ * routes live one level up: /api/books/lookup and /api/books.
+ */
+async function shelfarrRequest(path, { method = 'GET', body } = {}) {
+  const token = String(getSetting('services.shelfarr.apiKey') ?? '').trim()
+  if (!token) throw new Error(`${SHELFARR_LABEL} API token is required`)
+  const base = shelfarrBase()
+
+  let response
+  try {
+    response = await fetch(`${base}/api${path}`, {
+      method,
+      headers: {
+        accept: 'application/json',
+        authorization: `Bearer ${token}`,
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+  } catch (error) {
+    throw new Error(`${SHELFARR_LABEL} is unreachable: ${error.message}`)
+  }
+
+  const text = await response.text().catch(() => '')
+  let data = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = null
+  }
+
+  if (!response.ok) {
+    const detail = String(data?.error ?? data?.message ?? text ?? '').slice(0, 200)
+    const error = new Error(
+      `${SHELFARR_LABEL} responded with HTTP ${response.status}${detail ? `: ${detail}` : ''}`
+    )
+    error.status = response.status
+    error.data = data
+    throw error
+  }
+
+  return data ?? {}
+}
+
+export async function testShelfarrConnection() {
+  if (!serviceSummary('shelfarr').configured) {
+    return { ok: false, error: `${SHELFARR_LABEL} needs both a URL and an API token` }
+  }
+
+  try {
+    // The book list is behind the token, so a wrong token shows up here.
+    await shelfarrRequest('/books?limit=1')
+    return { ok: true, detail: `${SHELFARR_LABEL} accepted the token` }
+  } catch (error) {
+    return { ok: false, error: error.message }
+  }
+}
+
+/**
+ * The books Shelfarr has filed. The `available` filter returns the books with a
+ * file on disk, so the library sync can mark each Discovarr row available and
+ * close its request.
+ */
+export async function fetchShelfarrLibrary() {
+  const books = await shelfarrRequest('/books?filter=available')
+  if (!Array.isArray(books)) return []
+
+  return books
+    .map((book) => ({
+      shelfarrId: Number(book.id) || null,
+      mediaType: book.media_type === 'audiobook' ? MediaType.AUDIOBOOK : MediaType.BOOK,
+      title: String(book.title ?? '').trim(),
+      author: String(book.author_name ?? '').trim(),
+      overview: String(book.overview ?? ''),
+      releaseDate: book.release_date ?? null,
+      status: MediaStatus.AVAILABLE,
+    }))
+    .filter((book) => book.title)
+}
+
+/** A title without its series bracket, the way the lookups compare it. */
+function bareTitle(title) {
+  return String(title ?? '').replace(/\s*\([^)]*\)\s*$/, '').trim() || String(title ?? '')
+}
+
+/** The Shelfarr search row that names this book and, when it says so, author. */
+function pickShelfarrWork(answer, media) {
+  const list = Array.isArray(answer)
+    ? answer
+    : Array.isArray(answer?.results)
+      ? answer.results
+      : Array.isArray(answer?.works)
+        ? answer.works
+        : []
+
+  const wanted = matchKey(bareTitle(media.title))
+  const author = matchKey(String(media.author ?? '').split(',')[0])
+  const withId = list.filter((entry) => entry.foreignId ?? entry.foreign_id ?? entry.work_id)
+  const sameTitle = withId.filter((entry) => matchKey(entry.title) === wanted)
+
+  const byAuthor = sameTitle.find(
+    (entry) => !author || matchKey(entry.authorName ?? entry.author ?? entry.authors) === author
+  )
+
+  return byAuthor ?? sameTitle[0] ?? null
+}
+
+/**
+ * Adds the book to Shelfarr and asks it to search at once. Shelfarr then picks
+ * a release, downloads it and imports it into its library. A book already in
+ * the library answers HTTP 409 with its id; that book is only made monitored.
+ */
+async function dispatchToShelfarr(media, bookType) {
+  const title = bareTitle(media.title)
+  const author = String(media.author ?? '').split(',')[0].trim()
+  const query = [title, author].filter(Boolean).join(' ')
+
+  const answer = await shelfarrRequest(`/books/lookup?q=${encodeURIComponent(query)}`)
+  const work = pickShelfarrWork(answer, media)
+  const foreignId = work?.foreignId ?? work?.foreign_id ?? work?.work_id ?? null
+  if (!foreignId) throw new Error(`${SHELFARR_LABEL} could not find “${media.title}”`)
+
+  let created
+  try {
+    created = await shelfarrRequest('/books', {
+      method: 'POST',
+      body: {
+        foreignId: String(foreignId),
+        title: work.title || title,
+        authorName: work.authorName || author,
+        ...(work.authorKey ? { authorKey: work.authorKey } : {}),
+        mediaType: bookType,
+        searchNow: true,
+      },
+    })
+  } catch (error) {
+    if (error.status !== 409) throw error
+    const bookId = Number(error.data?.bookId) || null
+    if (bookId) {
+      await shelfarrRequest('/books/monitor', {
+        method: 'POST',
+        body: { ids: [bookId], monitored: true },
+      }).catch(() => {})
+    }
+    return {
+      dispatched: true,
+      // The Shelfarr book id lets the library sync find this row again.
+      externalId: bookId,
+      detail: `${SHELFARR_LABEL} already has “${work.title || title}” in its library`,
+    }
+  }
+
+  const id = created?.id ?? null
+  let detail = id ? `Sent to Shelfarr (${bookType} request ${id})` : `Sent to Shelfarr (${bookType})`
+  if (created?.queued) detail += ' — it found a release and started the download'
+  else if (created?.warning) detail += ` — ${created.warning}`
+  else if (created?.pending) detail += ' — it is still searching for a release'
+
+  return {
+    dispatched: true,
+    // The Shelfarr book id is kept on the media row, so the library sync can
+    // mark the book available as soon as Shelfarr imports the file.
+    externalId: id,
+    detail,
+  }
+}
+
 /** Adds a title to Radarr/Sonarr on approval, using the request's profile. */
 export async function dispatchToService(media, request) {
-  const kind = media.mediaType === MediaType.MOVIE ? 'radarr' : 'sonarr'
+  // Shelfarr runs the whole book flow itself: it searches its indexers,
+  // downloads the file and imports it. It takes ebooks and audiobooks alike,
+  // and it comes first because it does not need Readarr at all.
+  if (media.mediaType === MediaType.BOOK || media.mediaType === MediaType.AUDIOBOOK) {
+    const shelfarr = serviceSummary('shelfarr')
+    if (shelfarr.enabled && shelfarr.configured) {
+      return dispatchToShelfarr(media, media.mediaType === MediaType.AUDIOBOOK ? 'audiobook' : 'ebook')
+    }
+  }
+
+  const kind =
+    media.mediaType === MediaType.MOVIE ? 'radarr' : media.mediaType === MediaType.TV ? 'sonarr' : 'readarr'
   const { enabled, configured } = serviceSummary(kind)
 
   if (!configured) return { dispatched: false, reason: `${LABELS[kind]} is not configured` }
   if (!enabled) return { dispatched: false, reason: `${LABELS[kind]} is disabled` }
+
+  // Readarr holds ebooks only, so an audiobook request has nowhere to go; it
+  // stays in the request list for a librarian to fill by hand.
+  if (media.mediaType === MediaType.AUDIOBOOK) {
+    return {
+      dispatched: false,
+      reason: 'No audiobook download service is configured; the request waits for review',
+    }
+  }
+
+  // A book Readarr already holds needs no root folder or quality profile: those
+  // were decided when the book was added.
+  if (media.mediaType === MediaType.BOOK) {
+    const bookId = Number(media.tmdbId)
+
+    if (Number.isInteger(bookId) && bookId > 0) {
+      return monitorHeldBook(bookId, `Monitored in Readarr (book id ${bookId})`)
+    }
+
+    // A catalogue row carries a negative id; Readarr finds it by title.
+    return addCatalogueBook(media)
+  }
 
   const profile = resolveProfile(kind, {
     id: request?.qualityProfileId,
@@ -439,7 +891,11 @@ export async function serviceQueue(kind, limit = 20) {
   const { enabled, configured } = serviceSummary(kind)
   if (!enabled || !configured) return []
 
-  const data = await arrRequest(kind, `/queue?page=1&pageSize=${Number(limit)}&includeUnknownMovieItems=false`)
+  const path =
+    kind === 'readarr'
+      ? `/queue?page=1&pageSize=${Number(limit)}&includeUnknownBookItems=false`
+      : `/queue?page=1&pageSize=${Number(limit)}&includeUnknownMovieItems=false`
+  const data = await arrRequest(kind, path)
   const records = Array.isArray(data.records) ? data.records : []
 
   return records.slice(0, limit).map((record) => {
@@ -448,7 +904,7 @@ export async function serviceQueue(kind, limit = 20) {
 
     return {
       id: record.id,
-      title: record.title ?? record.movie?.title ?? record.series?.title ?? 'Unknown',
+      title: record.title ?? record.movie?.title ?? record.series?.title ?? record.book?.title ?? 'Unknown',
       status: record.trackedDownloadStatus ?? record.status ?? 'queued',
       progress: size > 0 ? Math.min(100, Math.max(0, Math.round(((size - left) / size) * 100))) : null,
       eta: record.estimatedCompletionTime ?? null,
@@ -458,7 +914,7 @@ export async function serviceQueue(kind, limit = 20) {
 
 /** Both download clients' queues, with a per-service error instead of a throw. */
 export async function downloadQueue({ limit = 15 } = {}) {
-  const kinds = ['radarr', 'sonarr'].filter((kind) => {
+  const kinds = ['radarr', 'sonarr', 'readarr'].filter((kind) => {
     const { enabled, configured } = serviceSummary(kind)
     return enabled && configured
   })
@@ -474,10 +930,75 @@ export async function downloadQueue({ limit = 15 } = {}) {
   )
 }
 
+/**
+ * A Readarr cover URL the browser can load: absolute https only, or a relative
+ * path resolved against an https Readarr URL. The page policy blocks plain
+ * http images, so any other cover leaves the title with its initials poster.
+ */
+function readarrCover(images) {
+  const covers = (Array.isArray(images) ? images : []).filter((image) => image?.coverType === 'cover')
+  let base = null
+  try {
+    base = new URL(serviceSummary('readarr').url).origin
+  } catch {
+    base = null
+  }
+
+  for (const image of covers) {
+    for (const candidate of [image.remoteUrl, image.url]) {
+      if (typeof candidate !== 'string' || !candidate.trim()) continue
+      try {
+        const url = new URL(candidate.trim(), base ? `${base}/` : undefined)
+        if (url.protocol === 'https:') return url.toString()
+      } catch {
+        // A link the parser rejects is skipped, like a missing one.
+      }
+    }
+  }
+
+  return null
+}
+
 /** Pulls the current library so statuses can be reconciled. */
 export async function fetchLibrary(kind) {
   const { enabled, configured } = serviceSummary(kind)
   if (!enabled || !configured) return []
+
+  if (kind === 'readarr') {
+    const books = await arrRequest(kind, '/book')
+    if (!Array.isArray(books)) return []
+
+    return books.slice(0, 500).map((book) => {
+      const cover = readarrCover(book.images)
+      const files = Number(book.statistics?.bookFileCount ?? 0)
+      // Readarr sends genres as names; an older build sends objects with a name.
+      const genres = (Array.isArray(book.genres) ? book.genres : [])
+        .map((genre) => (typeof genre === 'string' ? genre : genre?.name))
+        .filter(Boolean)
+
+      return {
+        // Readarr's own book id is the key here: the book is already on its
+        // shelf, so monitoring it later needs no second lookup.
+        tmdbId: book.id,
+        mediaType: MediaType.BOOK,
+        title: book.title,
+        overview: book.overview ?? book.description ?? '',
+        author: book.authorTitle ?? book.author?.authorName ?? '',
+        releaseDate: book.releaseDate ?? null,
+        genres,
+        posterPath: cover,
+        // A monitored book with no file is the one Readarr is already
+        // hunting, so it reads as in progress rather than unknown.
+        status:
+          files > 0
+            ? MediaStatus.AVAILABLE
+            : book.monitored
+              ? MediaStatus.PROCESSING
+              : MediaStatus.UNKNOWN,
+        seasons: [],
+      }
+    })
+  }
 
   const items = await arrRequest(kind, kind === 'radarr' ? '/movie' : '/series')
   if (!Array.isArray(items)) return []
