@@ -55,6 +55,25 @@ export function cacheStats(directory = config.imageCacheDir) {
   }
 }
 
+/** Deletes every cached image, for the Flush Cache button in Tasks. */
+export function clearCache(directory = config.imageCacheDir) {
+  const files = listCacheFiles(directory)
+  let removed = 0
+  let bytes = 0
+
+  for (const file of files) {
+    try {
+      unlinkSync(file.path)
+      removed += 1
+      bytes += file.size
+    } catch {
+      // Locked or already gone: leave it for the next pass.
+    }
+  }
+
+  return { removed, bytes }
+}
+
 /**
  * Removes files older than `maxAgeDays`, then the least recently modified ones
  * until the cache fits in `maxMb`. A limit of 0 disables that rule, so an

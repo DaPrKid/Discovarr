@@ -1,3 +1,4 @@
+import { noteCacheHit, noteCacheMiss, registerCache } from './caches.js'
 import { getSetting } from './db.js'
 
 const TIMEOUT_MS = 6000
@@ -49,8 +50,10 @@ function container(payload) {
 /** Plex stores the TMDB id in the modern Guid list or the legacy guid string. */
 function tmdbIdFrom(item) {
   const guids = [
-    ...(Array.isArray(item.Guid) ? item.Guid.map((entry) => entry.id) : []),
+    ...(Array.isArray(item.Guid) ? item.Guid.map((entry) => entry?.id ?? entry) : []),
+    ...(Array.isArray(item.GrandparentGuid) ? item.GrandparentGuid.map((entry) => entry?.id ?? entry) : []),
     item.guid,
+    item.grandparentGuid,
   ].filter(Boolean)
 
   for (const guid of guids) {
@@ -62,12 +65,63 @@ function tmdbIdFrom(item) {
 }
 
 let libraryCache = { at: 0, value: null, errorAt: 0, error: null }
+let sectionsCache = { at: 0, value: null, errorAt: 0, error: null }
 let identityCache = { at: 0, value: null }
+
+registerCache('plex', 'Plex', {
+  clear: () => forgetPlex(),
+  entries: () => (libraryCache.value ? Object.entries(libraryCache.value) : []),
+})
+
+/** The movie and show library keys chosen for sync; empty means all. */
+function selectedLibraries() {
+  return String(getSetting('plex.libraries') ?? '')
+    .split(/[\n,]/)
+    .map((value) => value.trim())
+    .filter(Boolean)
+}
 
 /** Drops the cached library, so a changed URL or token is picked up at once. */
 export function forgetPlex() {
   libraryCache = { at: 0, value: null, errorAt: 0, error: null }
+  sectionsCache = { at: 0, value: null, errorAt: 0, error: null }
   identityCache = { at: 0, value: null }
+}
+
+async function plexSections({ fresh = false } = {}) {
+  // Libraries can be listed as soon as a URL and token are saved, even before
+  // the integration switch is turned on.
+  const { url, token } = plexSettings()
+  if (!url || !token) return []
+  if (!fresh && sectionsCache.value && Date.now() - sectionsCache.at < LIBRARY_TTL_MS) {
+    noteCacheHit('plex')
+    return sectionsCache.value
+  }
+  if (!fresh && sectionsCache.error && Date.now() - sectionsCache.errorAt < ERROR_TTL_MS) throw sectionsCache.error
+
+  noteCacheMiss('plex')
+  try {
+    const payload = await plexGet('/library/sections')
+    const sections = (container(payload).Directory ?? [])
+      .filter((section) => section.type === 'movie' || section.type === 'show')
+      .map((section) => ({
+        key: String(section.key ?? ''),
+        title: String(section.title ?? 'Plex'),
+        type: section.type,
+      }))
+      .filter((section) => section.key)
+
+    sectionsCache = { at: Date.now(), value: sections, errorAt: 0, error: null }
+    return sections
+  } catch (error) {
+    sectionsCache = { at: 0, value: null, errorAt: Date.now(), error }
+    throw error
+  }
+}
+
+/** The Plex movie and show libraries, for the toggles in Settings. */
+export async function listPlexLibraries({ fresh = false } = {}) {
+  return plexSections({ fresh })
 }
 
 export async function testPlexConnection() {
@@ -103,14 +157,17 @@ function playUrl(machineId, ratingKey) {
 export async function plexLibrary() {
   if (!plexConfigured()) return {}
 
-  if (libraryCache.value && Date.now() - libraryCache.at < LIBRARY_TTL_MS) return libraryCache.value
+  if (libraryCache.value && Date.now() - libraryCache.at < LIBRARY_TTL_MS) {
+    noteCacheHit('plex')
+    return libraryCache.value
+  }
   if (libraryCache.error && Date.now() - libraryCache.errorAt < ERROR_TTL_MS) throw libraryCache.error
 
+  noteCacheMiss('plex')
   try {
-    const [machineId, sectionsPayload] = await Promise.all([machineIdentifier(), plexGet('/library/sections')])
-    const sections = (container(sectionsPayload).Directory ?? []).filter(
-      (section) => section.type === 'movie' || section.type === 'show'
-    )
+    const [machineId, allSections] = await Promise.all([machineIdentifier(), plexSections()])
+    const chosen = selectedLibraries()
+    const sections = chosen.length ? allSections.filter((section) => chosen.includes(section.key)) : allSections
 
     const entries = {}
 
@@ -140,6 +197,70 @@ export async function plexLibrary() {
     libraryCache = { at: 0, value: null, errorAt: Date.now(), error }
     throw error
   }
+}
+
+/**
+ * The newest items Plex added, keyed like plexLibrary(). The recently added
+ * endpoint returns episodes for television, so an episode is mapped back to
+ * its show before it can mark a Discovarr series available.
+ */
+export async function plexRecentlyAdded({ limit = 100 } = {}) {
+  if (!plexConfigured()) return {}
+
+  const [machineId, allSections] = await Promise.all([machineIdentifier(), plexSections()])
+  const chosen = selectedLibraries()
+  const sections = chosen.length ? allSections.filter((section) => chosen.includes(section.key)) : allSections
+  const size = Math.min(500, Math.max(1, Number(limit) || 100))
+  const payload = await plexGet(
+    `/library/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=${size}`
+  )
+  const items = [].concat(container(payload).Metadata ?? [])
+  const entries = {}
+  const showCache = new Map()
+
+  for (const item of items) {
+    const sectionKey = String(item.librarySectionID ?? item.librarySectionKey ?? '')
+    if (chosen.length) {
+      const section = sections.find(
+        (entry) => entry.key === sectionKey || entry.title === item.librarySectionTitle
+      )
+      if (!section) continue
+    }
+
+    const isEpisode = item.type === 'episode'
+    const mediaType = item.type === 'movie' ? 'movie' : item.type === 'show' || isEpisode ? 'tv' : null
+    if (!mediaType) continue
+
+    const playKey = isEpisode ? item.grandparentRatingKey ?? item.ratingKey : item.ratingKey
+    if (!playKey) continue
+
+    let tmdbId = isEpisode
+      ? tmdbIdFrom({ Guid: item.GrandparentGuid, guid: item.grandparentGuid })
+      : tmdbIdFrom(item)
+
+    if (!tmdbId && isEpisode && item.grandparentRatingKey) {
+      const showKey = String(item.grandparentRatingKey)
+      if (!showCache.has(showKey)) {
+        try {
+          const show = container(await plexGet(`/library/metadata/${encodeURIComponent(showKey)}`))
+          showCache.set(showKey, tmdbIdFrom([].concat(show.Metadata ?? [])[0] ?? show))
+        } catch {
+          showCache.set(showKey, null)
+        }
+      }
+      tmdbId = showCache.get(showKey)
+    }
+
+    if (!tmdbId) continue
+
+    entries[`${mediaType}:${tmdbId}`] = {
+      ratingKey: String(playKey),
+      library: item.librarySectionTitle ?? 'Plex',
+      playUrl: playUrl(machineId, playKey),
+    }
+  }
+
+  return entries
 }
 
 /** Never throws: an unreachable Plex just means no Plex badges on a page. */

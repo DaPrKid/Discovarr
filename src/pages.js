@@ -52,10 +52,11 @@ import {
   plexWatchlist,
 } from './plexauth.js'
 import {
+  activeServiceProfiles,
+  downloadQueue,
   forgetServiceOptions,
   loadServiceOptions,
   serviceLookup,
-  serviceProfiles,
   serviceSummary,
   testServiceConnection,
   testShelfarrConnection,
@@ -94,10 +95,17 @@ import {
   testBookCatalog,
 } from './bookcatalog.js'
 import { cardKey, cardLinks, serviceLinks } from './watch.js'
-import { forgetPlex, plexEntries, plexEntryFor, plexSettings, testPlexConnection } from './plex.js'
+import {
+  forgetPlex,
+  listPlexLibraries,
+  plexEntries,
+  plexEntryFor,
+  testPlexConnection,
+} from './plex.js'
 import { syncLibrary, syncState } from './sync.js'
-import { downloadQueue } from './services.js'
-import { cacheStats, pruneCache } from './cache.js'
+import { clearCache, pruneCache } from './cache.js'
+import { flushCache } from './caches.js'
+import { getJob, runJob, scheduleJob } from './jobs.js'
 import { diagnosticsSnapshot } from './diagnostics.js'
 import { importSettings, redactSettings } from './settingsfile.js'
 import { sendTestMail } from './notifications.js'
@@ -208,8 +216,8 @@ function render(res, status, { title, user = null, active = '', body }) {
   // to leave the page or fall back to a guessed quality profile.
   const requestDialog = user
     ? cardRequestDialog({
-        movieProfiles: hasPermission(user, Permission.REQUEST_MOVIE) ? serviceProfiles('radarr') : [],
-        tvProfiles: hasPermission(user, Permission.REQUEST_TV) ? serviceProfiles('sonarr') : [],
+        movieProfiles: hasPermission(user, Permission.REQUEST_MOVIE) ? activeServiceProfiles('radarr') : [],
+        tvProfiles: hasPermission(user, Permission.REQUEST_TV) ? activeServiceProfiles('sonarr') : [],
       })
     : ''
 
@@ -593,6 +601,45 @@ function hasFilters(filters) {
       filters.votes ||
       filters.language
   )
+}
+
+/** The saved discover language and hide switches, read once per grid. */
+function discoverPreferences() {
+  const settings = store.getSettings()
+  return {
+    languages: String(settings['discover.languages'] ?? '')
+      .split(',')
+      .map((code) => code.trim())
+      .filter(Boolean),
+    hideAvailable: settings['discover.hideAvailable'] === 'true',
+    hideBlocklisted: settings['discover.hideBlocklisted'] === 'true',
+    hideRequested: settings['discover.hideRequested'] === 'true',
+  }
+}
+
+/** Applies the discover language and hide switches to a TMDB result list. */
+function filterDiscoverItems(items) {
+  if (!Array.isArray(items) || !items.length) return items
+  const prefs = discoverPreferences()
+  if (!prefs.languages.length && !prefs.hideAvailable && !prefs.hideBlocklisted && !prefs.hideRequested) {
+    return items
+  }
+
+  const requested = prefs.hideRequested ? store.listRequestedMediaKeys() : null
+  const needsLocal = prefs.hideAvailable || prefs.hideBlocklisted
+  return items.filter((item) => {
+    if (prefs.languages.length && item.originalLanguage && !prefs.languages.includes(item.originalLanguage)) {
+      return false
+    }
+
+    if (needsLocal) {
+      const local = store.getMediaByTmdb(item.tmdbId, item.mediaType)
+      if (prefs.hideAvailable && local?.status === MediaStatus.AVAILABLE) return false
+      if (prefs.hideBlocklisted && local?.status === MediaStatus.BLOCKLISTED) return false
+    }
+    if (prefs.hideRequested && requested?.has(`${item.mediaType}:${item.tmdbId}`)) return false
+    return true
+  })
 }
 
 /** The filter state as query parameters, for page links and the pager. */
@@ -1678,7 +1725,7 @@ function booksBody({ items, filters, page, totalPages, enabled, configured, cata
 
 /** One book: the same frame as a film page, with the request and its siblings. */
 function bookDetailBody({ user, media, related = [], seriesName = null, shelf = [], notice, error }) {
-  const profiles = serviceProfiles('readarr')
+  const profiles = activeServiceProfiles('readarr')
   const fallback = profiles.find((profile) => profile.isDefault) ?? profiles[0] ?? null
   const usesShelfarr = serviceSummary('shelfarr').enabled
   // Readarr may hold the book under its own title, without the series bracket
@@ -1887,16 +1934,17 @@ async function catalogueBody({ browse, basePath, mediaType, filters, page = 1, p
   })
   // TMDB cannot filter on collections, so the grid is built here: the films the
   // filters returned, grouped into the collections they belong to.
+  const visible = filterDiscoverItems(result.items)
   const scanned = collectionMode
     ? await scanCollections({
         mediaType,
         filters,
-        first: result.items,
+        first: visible,
         totalPages: result.totalPages,
       })
     : null
   const collections = scanned?.collections ?? []
-  const items = collectionMode ? [] : result.items
+  const items = collectionMode ? [] : visible
   // Play badges are resolved from the per-title cache under a short budget, so
   // a grid never waits on a slow service.
   const badges = collectionMode ? new Map() : await cardLinks(items)
@@ -1986,7 +2034,9 @@ async function recommendationsBody({ user, plex }) {
   }
 
   const chosen = seeds.slice(0, 3)
-  const items = await recommendedTitles(chosen.map(({ mediaType, tmdbId }) => ({ mediaType, tmdbId })))
+  const items = filterDiscoverItems(
+    await recommendedTitles(chosen.map(({ mediaType, tmdbId }) => ({ mediaType, tmdbId })))
+  )
 
   const titles = chosen.map((seed) => seed.title).join(', ')
   const reason = !chosen.length
@@ -2242,7 +2292,7 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
   const entry = media ?? details
   const isTv = entry.mediaType === MediaType.TV
   const kind = isTv ? 'sonarr' : 'radarr'
-  const profiles = serviceProfiles(kind)
+  const profiles = activeServiceProfiles(kind)
   const storedSeasons = media ? store.listSeasons(media.id) : []
   const detailSeasons = (details?.seasons ?? []).map((season) => ({
     seasonNumber: season.seasonNumber,
@@ -3373,6 +3423,7 @@ export function registerPageRoutes(router) {
         filtered = true
         currentPage = Math.min(result.page, result.totalPages)
         totalPages = result.totalPages
+        const visible = filterDiscoverItems(result.items)
         // The switch shows the collections themselves, filled from the first
         // pages of results, not one card per film.
         collections = collectionMode
@@ -3380,14 +3431,14 @@ export function registerPageRoutes(router) {
               await scanCollections({
                 mediaType,
                 filters,
-                first: result.items,
+                first: visible,
                 totalPages: result.totalPages,
               })
             ).collections
           : null
         items = collections
           ? []
-          : result.items.map((item) => ({ item, local: store.getMediaByTmdb(item.tmdbId, item.mediaType) }))
+          : visible.map((item) => ({ item, local: store.getMediaByTmdb(item.tmdbId, item.mediaType) }))
       } catch (tmdbError) {
         error = `TMDB unavailable: ${tmdbError.message}`
       }
@@ -3413,7 +3464,8 @@ export function registerPageRoutes(router) {
           source = 'tmdb'
           totalPages = found.totalPages
           currentPage = Math.min(found.page, found.totalPages)
-          items = found.items.map((item) => ({ item, local: store.getMediaByTmdb(item.tmdbId, item.mediaType) }))
+          const visible = query ? found.items : filterDiscoverItems(found.items)
+          items = visible.map((item) => ({ item, local: store.getMediaByTmdb(item.tmdbId, item.mediaType) }))
           // Seeded rows have no artwork; the first browse fills it in from TMDB so
           // posters keep working on later visits without another lookup.
           for (const { item, local } of items) {
@@ -4641,6 +4693,17 @@ export function registerPageRoutes(router) {
     }
   })
 
+  /** The Plex libraries for the Integrations toggles, never a hard failure. */
+  async function settingsPlexLibraries() {
+    const saved = store.getSettings()
+    if (!String(saved['plex.url'] ?? '').trim() || !String(saved['plex.token'] ?? '').trim()) return []
+    try {
+      return await listPlexLibraries()
+    } catch {
+      return []
+    }
+  }
+
   /** The settings page in one call, so POST handlers can answer without a redirect. */
   async function renderSettings(res, actor, { tab, notice = null, error = null, tokens = null, newToken = null, newTokenScope }) {
     // The General tab prints the region's streaming services as checkboxes, so
@@ -4658,6 +4721,7 @@ export function registerPageRoutes(router) {
         users: store.listUsers(),
         audit: store.listAudit(30),
         options: await loadOptionsForPage(),
+        plexLibraries: tab === 'integrations' ? await settingsPlexLibraries() : [],
         tab,
         tokens: tokens ?? store.listApiTokens(actor.id),
         newToken,
@@ -4675,6 +4739,7 @@ export function registerPageRoutes(router) {
       return redirect(res, withMessage('/', 'err', 'You cannot change settings'))
     }
 
+    const tab = url.searchParams.get('tab') ?? 'general'
     render(res, 200, {
       title: 'Settings',
       user,
@@ -4685,8 +4750,9 @@ export function registerPageRoutes(router) {
         users: store.listUsers(),
         audit: store.listAudit(30),
         options: await loadOptionsForPage(),
+        plexLibraries: tab === 'integrations' ? await settingsPlexLibraries() : [],
         tokens: store.listApiTokens(user.id),
-        tab: url.searchParams.get('tab') ?? 'general',
+        tab,
         notice: url.searchParams.get('notice'),
         error: url.searchParams.get('err'),
       }),
@@ -4699,7 +4765,12 @@ export function registerPageRoutes(router) {
 
     try {
       updateSettings(settingsFromBody(body), actor)
-      if (body.plexUrl !== undefined || body.plexToken !== undefined || body.plexEnabledSubmitted !== undefined) {
+      if (
+        body.plexUrl !== undefined ||
+        body.plexToken !== undefined ||
+        body.plexEnabledSubmitted !== undefined ||
+        body.plexLibrariesSubmitted !== undefined
+      ) {
         forgetPlex()
       }
       const tab = SETTINGS_TABS.some(([key]) => key === body.settingsTab) ? body.settingsTab : 'general'
@@ -4769,6 +4840,7 @@ export function registerPageRoutes(router) {
           users: store.listUsers(),
           audit: store.listAudit(30),
           options: await loadOptionsForPage(),
+          plexLibraries: await settingsPlexLibraries(),
           tab: 'integrations',
           notice: plexResult.ok ? plexResult.detail : null,
           error: plexResult.ok ? null : plexResult.error,
@@ -4790,6 +4862,7 @@ export function registerPageRoutes(router) {
           users: store.listUsers(),
           audit: store.listAudit(30),
           options: await loadOptionsForPage(),
+          plexLibraries: await settingsPlexLibraries(),
           tab: 'integrations',
           notice: shelfarrResult.ok ? shelfarrResult.detail : null,
           error: shelfarrResult.ok ? null : shelfarrResult.error,
@@ -4840,6 +4913,7 @@ export function registerPageRoutes(router) {
         users: store.listUsers(),
         audit: store.listAudit(30),
         options,
+        plexLibraries: await settingsPlexLibraries(),
         tab: 'integrations',
         notice: result.ok ? `${result.detail}${loadedDetail}` : null,
         error: result.ok ? null : result.error,
@@ -4873,6 +4947,7 @@ export function registerPageRoutes(router) {
           users: store.listUsers(),
           audit: store.listAudit(30),
           options: null,
+          plexLibraries: await settingsPlexLibraries(),
           tab: 'integrations',
           notice: 'Shelfarr keeps its own folders, so there is nothing to load.',
           error: null,
@@ -4895,6 +4970,7 @@ export function registerPageRoutes(router) {
           users: store.listUsers(),
           audit: store.listAudit(30),
           options,
+          plexLibraries: await settingsPlexLibraries(),
           tab: 'integrations',
           notice: `Loaded ${loaded.rootFolders.length} root folder(s) and ${loaded.qualityProfiles.length} profile(s)`,
           error: null,
@@ -4911,6 +4987,7 @@ export function registerPageRoutes(router) {
           users: store.listUsers(),
           audit: store.listAudit(30),
           options: null,
+          plexLibraries: await settingsPlexLibraries(),
           tab: 'integrations',
           notice: null,
           error: error.message,
@@ -5050,6 +5127,54 @@ export function registerPageRoutes(router) {
           : 'The cache is already within its limits'
       )
     )
+  })
+
+  router.post('/settings/jobs/:id', async ({ req, res, params }) => {
+    const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
+    const body = await readBody(req)
+
+    try {
+      const job = scheduleJob(
+        params.id,
+        {
+          minutes: body.jobMinutes,
+          enabled: body.jobEnabledSubmitted !== undefined ? body.jobEnabled !== undefined : true,
+        },
+        actor
+      )
+      redirect(res, withMessage('/settings?tab=tasks', 'notice', `${job.name} schedule saved`))
+    } catch (error) {
+      redirect(res, withMessage('/settings?tab=tasks', 'err', error.message))
+    }
+  })
+
+  router.post('/settings/jobs/:id/run', async ({ req, res, params }) => {
+    const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot run a job')
+    const job = getJob(params.id)
+    if (!job) return redirect(res, withMessage('/settings?tab=tasks', 'err', 'Unknown job'))
+
+    const result = await runJob(params.id, { actorId: actor.id })
+    const message = result.ok
+      ? `${job.name} finished${result.detail ? `: ${result.detail}` : ''}`
+      : `${job.name} failed${result.detail || result.error ? `: ${result.detail || result.error}` : ''}`
+    redirect(res, withMessage('/settings?tab=tasks', result.ok ? 'notice' : 'err', message))
+  })
+
+  router.post('/settings/cache/:id/flush', ({ req, res, params }) => {
+    const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
+    let message
+
+    if (params.id === 'images') {
+      const result = clearCache()
+      message = `Flushed ${result.removed} artwork image(s)`
+    } else if (flushCache(params.id)) {
+      message = 'Cache flushed'
+    } else {
+      return redirect(res, withMessage('/settings?tab=tasks', 'err', 'Unknown cache'))
+    }
+
+    store.recordAudit(actor.id, 'settings.cache_flushed', params.id)
+    redirect(res, withMessage('/settings?tab=tasks', 'notice', message))
   })
 
   router.get('/settings/export', ({ req, res, url }) => {

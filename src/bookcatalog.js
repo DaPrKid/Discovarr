@@ -1,3 +1,4 @@
+import { noteCacheHit, noteCacheMiss, registerCache } from './caches.js'
 import { config } from './config.js'
 import { getMediaByTmdb, getSetting, upsertTmdbMedia } from './db.js'
 import { MediaType } from './constants.js'
@@ -222,6 +223,12 @@ export async function searchAudiobooks({ query, limit = 40 } = {}) {
 // minutes later should see new releases. Every result page has its own entry,
 // so "Load more" only asks Google for the page it does not have yet.
 const pageCache = new Map()
+
+registerCache('google-books', 'Book catalogues (Google & Apple)', {
+  clear: () => pageCache.clear(),
+  entries: () => [...pageCache.entries()].map(([key, entry]) => [key, entry.value]),
+})
+
 const IMPORT_TTL_MS = 10 * 60 * 1000
 // Every word someone tries makes an entry, so the map keeps a fixed size.
 const MAX_CACHED_ANSWERS = 200
@@ -234,8 +241,12 @@ export const MAX_CATALOG_PAGES = 20
 
 async function cached(key, load) {
   const hit = pageCache.get(key)
-  if (hit && Date.now() - hit.at < IMPORT_TTL_MS) return hit.value
+  if (hit && Date.now() - hit.at < IMPORT_TTL_MS) {
+    noteCacheHit('google-books')
+    return hit.value
+  }
 
+  noteCacheMiss('google-books')
   const value = await load()
   if (pageCache.size >= MAX_CACHED_ANSWERS) pageCache.delete(pageCache.keys().next().value)
   pageCache.set(key, { at: Date.now(), value })

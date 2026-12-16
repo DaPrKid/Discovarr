@@ -35,6 +35,11 @@ It is a self-contained implementation inspired by the domain model of
   tokens** and the separate API tokens tab is gone. Streaming services have
   their own section in General, and Integrations keeps only the service
   connections.
+- **Settings refresh** — one **Save** button at the top of the General,
+  Integrations, Notifications and Tasks tabs, Discovery and blocklist controls
+  in General, on/off switches for every integration, profile and library, Jobs
+  and Cache tables in Tasks, and an About tab. Plex libraries and Readarr
+  folders can be picked after their connection is saved.
 - **Books in the Android TV app** — the TV app reads the same book shelf,
   search, calendar, watchlist and requests, and the health endpoint reports
   whether books are switched on.
@@ -186,10 +191,12 @@ anonymous pull on every release, so the install cannot break silently.
   genres, runtime (or season and episode counts), description, top cast, and
   streaming, rental and purchase options for the configured region (JustWatch
   data via TMDB). Titles nobody has requested yet get a page too.
-- **Settings sections** — General, Integrations, Users, Notifications, Tasks
-  and Logs each get their own tab, so the page stays readable as features grow.
-  General holds the application name, API keys (TMDB and Google Books), your API
-  tokens, streaming services and the theme. Signing in always opens Discover.
+- **Settings sections** — General, Integrations, Users, Notifications, Tasks,
+  Logs and About each get their own tab, so the page stays readable as features
+  grow. General, Integrations, Notifications and Tasks each have one **Save**
+  button at the top. General holds the application name, API keys (TMDB and
+  Google Books), your API tokens, streaming services, Discovery and blocklist
+  options, and the theme. Signing in always opens Discover.
 - **Browse** — a sidebar on Discover for Networks, Studios, Movie Genres, Series
   Genres and Recommendations (seeded by the titles you actually request).
 - **Search that answers while you type** — Discover suggests matches with
@@ -310,7 +317,9 @@ anonymous pull on every release, so the install cannot break silently.
 - **Artwork cache with limits** — posters and backdrops are cached on disk, and
   the cache is pruned on a schedule against a size and an age limit (500 MB and
   60 days by default), least recently used first. A **Prune cache** button in
-  Settings → Tasks applies the limits immediately.
+  Settings → Tasks applies the limits immediately. The **Cache** table on the
+  same tab shows hits, misses, keys and sizes for each API cache, with a
+  **Flush Cache** button.
 - **Settings backup as a file** — every setting downloads as one JSON file,
   secrets blanked unless you ask for them, and that same file is picked again to
   restore it on another machine. Only known keys are written, and a blank secret
@@ -328,7 +337,8 @@ anonymous pull on every release, so the install cannot break silently.
 - **Named profiles** — each Radarr/Sonarr profile pairs a name with a quality
   profile and a root folder, so "4K Movies" and "Kids" can point at different
   libraries. Profiles sit as bubbles inside the Radarr/Sonarr panel, each with
-  an edit and a delete button; one is the default and requesters pick another
+  an edit and a delete button and an on/off switch; a profile that is off is not
+  offered on the request form. One is the default and requesters pick another
   per title. Approval dispatches with the chosen profile's quality and folder.
 - **Plex** — point it at your Plex server and every card Plex can play is marked
   *Plex* with a **Play on Plex** button that opens the item in Plex Web. This
@@ -336,14 +346,17 @@ anonymous pull on every release, so the install cannot break silently.
   not advertised as watchable. With Plex sign-in enabled, a profile's own Plex
   watchlist is copied into its Discovarr watchlist the first time it signs in;
   Settings → Integrations turns that off, and only titles Plex matched to TMDB
-  can come across.
+  can come across. The **Plex Watchlist Sync** job in Settings → Tasks is shown
+  as disabled: Plex only shares the watchlist token while a profile signs in, so
+  there is no token to use on a schedule.
 - **Dispatch on approval** — approving adds the title to Radarr, Sonarr, Readarr
   or Shelfarr. Failures mark the request `failed` with the service's error, and
   can be retried.
 - **Library sync** — every N minutes (default 30) the app reads the Radarr,
   Sonarr, Readarr and Shelfarr libraries, updates media and season statuses,
   imports titles it did not know about, and completes requests whose content
-  arrived. Also runnable on demand.
+  arrived. Only the Plex, Readarr and Shelfarr libraries ticked in Settings →
+  Integrations are read. Also runnable on demand.
 - **Quotas** — per-user monthly limits for movies and series, plus a granular
   permission bitmask (request movies/series/books, auto-approve, manage
   requests, manage users, manage settings). Auto-approval is per account: tick
@@ -375,6 +388,38 @@ anonymous pull on every release, so the install cannot break silently.
   changes, sync runs, all visible on the settings page.
 - **Security** — scrypt password hashes, server-side sessions, HttpOnly cookies,
   cross-site mutation blocking, login rate limiting.
+
+### Settings tabs
+
+General, Integrations, Notifications and Tasks each have one **Save** button at
+the top. A tab saves only its own fields, so saving General does not clear
+Integrations.
+
+- **General** — application name, TMDB and Google Books API keys, streaming
+  services, Discovery and blocklist options, your API tokens, and the theme.
+  Discovery options set the display language, the discover region and the
+  languages to show. Blocklist options set the region, languages, tags and the
+  page limit per tag, plus the **Hide Available**, **Hide Blocklisted** and
+  **Hide Requested** switches.
+- **Integrations** — one panel each for Radarr, Sonarr, Books and Plex. Every
+  service, profile and library has an on/off switch. Plex libraries appear after
+  the Plex URL and token are saved. Readarr folders appear after its connection
+  is saved; Shelfarr shows Ebook and Audiobook switches. Only ticked libraries
+  are read by the library sync.
+- **Users** — roles, permissions, quotas and notification choices per account.
+- **Notifications** — webhook and SMTP settings, with a test message button.
+- **Tasks** — library sync interval, retry limit, artwork cache limits, database
+  snapshot schedule, the **Jobs** table, the **Cache** table, **Run a sync now**,
+  **Prune cache**, backup and restore, and diagnostics.
+- **Logs** — the audit log.
+- **About** — version, total media, total requests, data directory, time zone,
+  support links and the current release.
+
+The **Jobs** table lists every scheduled job with its type, next run, an **Edit**
+dialog for the interval and an on/off switch, and **Run Now**. **Plex Watchlist
+Sync** is listed as disabled because Plex only shares a watchlist token during
+sign-in; the watchlist still copies at sign-in. The **Cache** table shows hits,
+misses, key count and sizes for each API cache and has a **Flush Cache** button.
 
 ### Radarr and Sonarr
 
@@ -452,7 +497,14 @@ Enter the Plex URL (`http://192.168.1.20:32400`), the token and press **Save and
 test connection**. The token is the `X-Plex-Token` value in any item's
 `Get Info → View XML` link in Plex Web. Matching is by TMDB id, so it works with
 either the new Plex agent or the legacy one, and the deep link opens
-`app.plex.tv` on the right server and item.
+`app.plex.tv` on the right server and item. After the URL and token are saved,
+**Settings → Integrations** lists the Plex movie and show libraries with a
+switch for each; only the ticked libraries are read.
+
+Plex sign-in copies a profile's watchlist when that profile signs in. The
+**Plex Watchlist Sync** job is listed in Settings → Tasks as disabled, because
+Plex only gives the watchlist token during sign-in; there is no stored token for
+a scheduled run.
 
 ## Push notifications
 

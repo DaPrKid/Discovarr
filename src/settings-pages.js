@@ -1,6 +1,10 @@
+import { dirname } from 'node:path'
+
 import { saveServiceSelection } from './core.js'
 import { backupState } from './backup.js'
+import { cacheRows } from './caches.js'
 import {
+  APP_VERSION,
   MIN_PASSWORD_LENGTH,
   PERMISSION_LABELS,
   Permission,
@@ -10,10 +14,11 @@ import {
 import { cacheStats } from './cache.js'
 import * as store from './db.js'
 import { diagnosticsSnapshot } from './diagnostics.js'
+import { listJobs } from './jobs.js'
 import { plexSettings } from './plex.js'
 import { loadServiceOptions, serviceProfiles, serviceSummary } from './services.js'
 import { syncState } from './sync.js'
-import { cachedProviderChoices, tmdbApiKey } from './tmdb.js'
+import { cachedProviderChoices } from './tmdb.js'
 import { alert, escapeHtml, formatBytes, formatDuration, themeSelect } from './views.js'
 
 
@@ -28,7 +33,65 @@ export const SETTINGS_TABS = Object.freeze([
   ['notifications', 'Notifications'],
   ['tasks', 'Tasks'],
   ['logs', 'Logs'],
+  ['about', 'About'],
 ])
+
+const LANGUAGE_OPTIONS = Object.freeze([
+  ['en', 'English'],
+  ['es', 'Spanish'],
+  ['fr', 'French'],
+  ['de', 'German'],
+  ['it', 'Italian'],
+  ['ja', 'Japanese'],
+  ['ko', 'Korean'],
+  ['hi', 'Hindi'],
+  ['pt', 'Portuguese'],
+  ['zh', 'Chinese'],
+  ['sv', 'Swedish'],
+  ['da', 'Danish'],
+  ['no', 'Norwegian'],
+])
+
+/** The one Save button at the top of a settings form. */
+function saveBar() {
+  return '<div class="settings-save-bar"><button class="btn" type="submit">Save</button></div>'
+}
+
+/** A switch in place of a checkbox, for the on/off toggles in Settings. */
+function switchField({ name, checked, label, value = null, badgeHtml = '' }) {
+  return `<label class="switch"><input type="checkbox" name="${escapeHtml(name)}"${
+    value !== null ? ` value="${escapeHtml(value)}"` : ''
+  } ${checked ? 'checked' : ''} /><span class="switch-track" aria-hidden="true"></span><span>${escapeHtml(
+    label
+  )}${badgeHtml}</span></label>`
+}
+
+function languageToggles(name, stored) {
+  const chosen = String(stored ?? '')
+    .split(',')
+    .map((code) => code.trim())
+    .filter(Boolean)
+
+  return `<div class="toggle-list">${LANGUAGE_OPTIONS.map(
+    ([code, label]) =>
+      `<label class="toggle"><input type="checkbox" name="${escapeHtml(name)}" value="${code}"${
+        chosen.includes(code) ? ' checked' : ''
+      } /><span>${escapeHtml(label)}</span></label>`
+  ).join('')}</div>`
+}
+
+function jobNextLabel(job) {
+  if (job.available === false || !job.enabled) return 'Disabled'
+  if (!job.minutes || !job.nextRun) return 'Not scheduled'
+  const diff = Date.parse(job.nextRun) - Date.now()
+  if (diff <= 0) return 'due now'
+  const minutes = Math.ceil(diff / 60_000)
+  if (minutes < 60) return `in ${minutes} minute${minutes === 1 ? '' : 's'}`
+  const hours = Math.round(minutes / 60)
+  if (hours < 48) return `in ${hours} hour${hours === 1 ? '' : 's'}`
+  const days = Math.round(hours / 24)
+  return `in ${days} day${days === 1 ? '' : 's'}`
+}
 
 const WATCH_REGIONS = [
   ['US', 'United States'],
@@ -157,10 +220,12 @@ export function tokensPanel({ tokens, newToken, newTokenScope = null }) {
     </section>`
 }
 
-function regionOptions(current) {
-  const value = String(current || 'US').toUpperCase()
-  const known = WATCH_REGIONS.some(([code]) => code === value)
-  return `${known ? '' : `<option value="${escapeHtml(value)}" selected>${escapeHtml(value)}</option>`}${WATCH_REGIONS.map(
+function regionOptions(current, { allowAll = false } = {}) {
+  const value = allowAll ? String(current ?? '').toUpperCase() : String(current || 'US').toUpperCase()
+  const known = (allowAll && value === '') || WATCH_REGIONS.some(([code]) => code === value)
+  return `${allowAll ? `<option value="" ${value === '' ? 'selected' : ''}>All Regions</option>` : ''}${
+    known ? '' : `<option value="${escapeHtml(value)}" selected>${escapeHtml(value)}</option>`
+  }${WATCH_REGIONS.map(
     ([code, name]) => `<option value="${code}" ${code === value ? 'selected' : ''}>${escapeHtml(name)}</option>`
   ).join('')}`
 }
@@ -175,6 +240,8 @@ const SERVICE_ICONS = Object.freeze({
     '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H19"/><path d="M8 7h7M8 10h5"/></svg>',
   googlebooks:
     '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5C10.3 4.9 8.1 4 5.5 4H3v13h3.4c2.2 0 4.2.8 5.6 2.3 1.4-1.5 3.4-2.3 5.6-2.3H21V4h-2.5C15.9 4 13.7 4.9 12 6.5Z"/><path d="M12 6.5V21"/></svg>',
+  plex:
+    '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4 3h16v18H4z" opacity=".18"/><path fill="currentColor" d="M8 6h3l5 6-5 6H8l5-6z"/></svg>',
   sonarr:
     '<svg viewBox="0 0 512 512" width="20" height="20" aria-hidden="true"><path fill="#eee" d="M511.8 256c0 70.4-24.9 130.8-74.6 181.1-1.7 2-3.5 3.8-5.5 5.4-8.2 8-16.8 15.3-26 21.8Q341.05 512 256.3 512c-56.6 0-106.3-15.9-149.2-47.7-11.3-8-22-17.1-31.9-27.3C36.5 398.7 12.8 354 4 303.2c-1.7-9.9-2.9-20-3.4-30.2-.2-5.7-.4-11.3-.4-17 0-6 .1-11.7.4-17.1 0-.6.2-1.1.5-1.7 3.7-62.8 28.4-117 74.1-162.8C125.5 24.8 185.8 0 256.2 0c70.7 0 131 24.8 180.9 74.5q74.7 75.9 74.7 181.5"/><path fill="#3a3f51" d="m459.7 100.3-52.9 52.9c-30.9 30.9-33.6 57.8-33.6 105.3 0 42.3 6.7 81.1 38.2 112.6 23 23 44.9 44.7 44.9 44.7-5.9 7.2-12.3 14.3-19.1 21.2-1.7 2-3.5 3.8-5.5 5.4-6 5.9-12.2 11.4-18.6 16.4l-41.4-41.4C334.9 380.6 305.6 377 257 377c-46.7 0-78.4 4.3-112.6 38.5-20.4 20.4-43.8 43.9-43.8 43.9-8.9-6.8-17.3-14.2-25.3-22.4-6.6-6.6-12.8-13.4-18.5-20.3 0 0 23.1-23.2 45.2-45.3 32.7-32.7 38-70.6 38-113 0-41.3-6.8-79.8-36.8-109.9C82.2 127.7 53.3 99 53.3 99c6.7-8.5 14-16.7 21.8-24.5 6.9-6.8 14-13.1 21.2-19l48 48c30.7 30.7 70 38.6 112.4 38.6 43.6 0 82.8-8.4 114.7-40.4C391 82.1 417 56.3 417 56.3c6.8 5.6 13.5 11.6 20.1 18.2 8.3 8.3 15.8 16.9 22.6 25.8"/><path fill="#0cf" d="M186 269.1c-.5-2.8-.8-5.5-.9-8.4-.1-1.6-.1-3.1-.1-4.7 0-1.7 0-3.2.1-4.7 0-.2 0-.3.1-.5 1-17.4 7.9-32.4 20.5-45.1 13.9-13.8 30.6-20.7 50.2-20.7s36.3 6.9 50.2 20.7c13.8 14 20.7 30.8 20.7 50.3s-6.9 36.2-20.7 50.2c-.5.5-1 1.1-1.5 1.5q-3.45 3.3-7.2 6-18 13.2-41.4 13.2c-23.4 0-29.4-4.4-41.3-13.2-3.1-2.2-6.1-4.7-8.9-7.6-10.8-10.6-17.3-22.9-19.8-37"/></svg>',
 })
@@ -183,17 +250,22 @@ function serviceIcon(kind) {
   return SERVICE_ICONS[kind] ?? SERVICE_ICONS.radarr
 }
 
-/** One saved profile as a bubble: service icon, name and edit/delete buttons. */
+/** One saved profile as a bubble: toggle, icon, name and edit/delete buttons. */
 function profileBubble(kind, profile, index, total) {
   const name = escapeHtml(profile.name)
   const icon = serviceIcon(kind)
+  const enabled = profile.enabled !== false
 
   return `<div class="profile-bubble${profile.isDefault ? ' is-default' : ''} profile-bubble-${kind}">
+    <label class="switch switch-compact" title="Turn ${name} on or off">
+      <input type="checkbox" name="profileOn" value="${kind}:${name}" ${enabled ? 'checked' : ''} aria-label="${name} enabled" />
+      <span class="switch-track" aria-hidden="true"></span>
+    </label>
     <span class="bubble-icon bubble-icon-${kind}" aria-hidden="true">${icon}</span>
     <span class="bubble-text">
       <span class="bubble-name"><strong>${name}</strong>${
         profile.isDefault ? ' <span class="badge badge-approved">default</span>' : ''
-      }</span>
+      }${enabled ? '' : ' <span class="badge badge-pending">off</span>'}</span>
       <span class="muted small">${escapeHtml(profile.profileName)} · <code>${escapeHtml(
         profile.rootFolder || '—'
       )}</code></span>
@@ -202,14 +274,11 @@ function profileBubble(kind, profile, index, total) {
       <button class="icon-btn" type="button" data-dialog-open="profile-${kind}-${index}" title="Edit ${name}" aria-label="Edit ${name}">
         <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M4 20h4l10-10-4-4L4 16v4Zm12.7-12.7 2-2a1 1 0 0 0 0-1.4l-1.6-1.6a1 1 0 0 0-1.4 0l-2 2 4 4Z"/></svg>
       </button>
-      <form method="post" action="/settings/profiles/${kind}/delete">
-        <input type="hidden" name="name" value="${name}" />
-        <button class="icon-btn icon-btn-danger" type="submit" title="Delete ${name}" aria-label="Delete ${name}" ${
-          total <= 1 ? 'disabled' : ''
-        }>
-          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v8h2v-8h-2Zm4 0v8h2v-8h-2Z"/></svg>
-        </button>
-      </form>
+      <button class="icon-btn icon-btn-danger" type="submit" formaction="/settings/profiles/${kind}/delete" name="name" value="${name}" title="Delete ${name}" aria-label="Delete ${name}" ${
+        total <= 1 ? 'disabled' : ''
+      }>
+        <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v8h2v-8h-2Zm4 0v8h2v-8h-2Z"/></svg>
+      </button>
     </span>
   </div>`
 }
@@ -302,7 +371,7 @@ function profileStrip(kind, label, options) {
       <h3>${label} profiles</h3>
       <button class="btn btn-sm btn-ghost" type="button" data-dialog-open="profile-${kind}">+ Add profile</button>
     </div>
-    <p class="muted small">Each bubble is a quality profile and root folder. Requesters choose one, and approval dispatches with it.</p>
+    <p class="muted small">Each bubble is a quality profile and root folder. Switch it off to take it out of the request form; requesters choose from the profiles that are on.</p>
     <div class="profile-bubbles">
       ${
         profiles.length
@@ -310,12 +379,20 @@ function profileStrip(kind, label, options) {
           : '<p class="empty small">No profiles yet — add one so requests know which quality and folder to use.</p>'
       }
     </div>
-    ${profiles.map((profile, index) => profileDialog(kind, label, options, profile, index)).join('')}
-    ${profileDialog(kind, label, options)}
   </div>`
 }
 
-/** One service: its connection form and its profile bubbles, side by side. */
+/** The add and edit dialogs for a service's profiles, kept outside the main form. */
+function profileDialogs(kind, label, options) {
+  const profiles = serviceProfiles(kind)
+  return `${profiles.map((profile, index) => profileDialog(kind, label, options, profile, index)).join('')}${profileDialog(
+    kind,
+    label,
+    options
+  )}`
+}
+
+/** One service: its connection fields and its profile bubbles. */
 function servicePanel(kind, label, settings, options) {
   const service = serviceSummary(kind)
 
@@ -325,14 +402,9 @@ function servicePanel(kind, label, settings, options) {
       <h2>${escapeHtml(label)}</h2>
       <span class="badge badge-${service.enabled ? 'approved' : 'pending'}">${service.enabled ? 'enabled' : 'disabled'}</span>
     </div>
-    <form method="post" action="/settings" class="stack">
-      <input type="hidden" name="settingsSection" value="integrations" />
-      <input type="hidden" name="settingsTab" value="integrations" />
+    <div class="stack">
       <input type="hidden" name="${kind}EnabledSubmitted" value="1" />
-      <label class="checkbox">
-        <input type="checkbox" name="${kind}Enabled" ${service.enabled ? 'checked' : ''} />
-        <span>Enable ${escapeHtml(label)} integration</span>
-      </label>
+      ${switchField({ name: `${kind}Enabled`, checked: service.enabled, label: `Enable ${label} integration` })}
       <label>Base URL
         <input type="url" name="${kind}Url" value="${escapeHtml(
           settings[`services.${kind}.url`]
@@ -344,11 +416,10 @@ function servicePanel(kind, label, settings, options) {
         )}" autocomplete="off" />
       </label>
       <div class="request-actions">
-        <button class="btn btn-sm" type="submit">Save</button>
         <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/options/${kind}">Load folders and profiles</button>
-        <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/${kind}">Save and test connection</button>
+        <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/${kind}">Test connection</button>
       </div>
-    </form>
+    </div>
     ${profileStrip(kind, label, options)}
   </section>`
 }
@@ -377,6 +448,50 @@ function booksPanel(settings, options) {
   const kind = activeBookApp(settings)
   const service = serviceSummary(kind)
   const shelfarr = kind === 'shelfarr'
+  const chosen = String(settings[`services.${kind}.libraries`] ?? '')
+    .split(/[\n,]/)
+    .map((value) => value.trim())
+    .filter(Boolean)
+
+  let libraryBlock
+  if (shelfarr) {
+    const types = [
+      ['book', 'Ebooks'],
+      ['audiobook', 'Audiobooks'],
+    ]
+    libraryBlock = `<div class="rail-field">
+        <span>Libraries to sync</span>
+        <div class="toggle-list">${types
+          .map(
+            ([value, label]) =>
+              `<label class="switch"><input type="checkbox" name="bookLibrary" value="${value}" ${
+                !chosen.length || chosen.includes(value) ? 'checked' : ''
+              } /><span class="switch-track" aria-hidden="true"></span><span>${label}</span></label>`
+          )
+          .join('')}</div>
+        <p class="muted small">Untick a library type to leave it out of the Books sync.</p>
+        <input type="hidden" name="bookLibrariesSubmitted" value="1" />
+      </div>`
+  } else {
+    const folders = options?.readarr?.rootFolders ?? []
+    libraryBlock = folders.length
+      ? `<div class="rail-field">
+          <span>Libraries to sync</span>
+          <div class="toggle-list">${folders
+            .map(
+              (folder) =>
+                `<label class="switch"><input type="checkbox" name="bookLibrary" value="${escapeHtml(folder.path)}" ${
+                  !chosen.length || chosen.includes(folder.path) ? 'checked' : ''
+                } /><span class="switch-track" aria-hidden="true"></span><span>${escapeHtml(folder.path)}</span></label>`
+            )
+            .join('')}</div>
+          <p class="muted small">Untick a root folder to leave it out of the Books sync.</p>
+          <input type="hidden" name="bookLibrariesSubmitted" value="1" />
+        </div>`
+      : service.configured
+        ? '<p class="muted small">Save the connection and test it to list the Readarr libraries.</p>'
+        : '<p class="muted small">Enter the Readarr URL and API key, then test the connection to list the libraries.</p>'
+  }
 
   return `<section class="panel service-panel">
     <div class="service-head">
@@ -388,9 +503,7 @@ function booksPanel(settings, options) {
       Shelfarr searches, downloads the file and imports it itself. For Shelfarr, make an API token under
       Settings → General → Your API tokens with the <code>search:read,requests:write</code> scope.
       Google Books fills the shelf without either app.</p>
-    <form method="post" action="/settings" class="stack">
-      <input type="hidden" name="settingsSection" value="integrations" />
-      <input type="hidden" name="settingsTab" value="integrations" />
+    <div class="stack">
       <label>Book application
         <select name="bookApp">
           <option value="readarr" ${shelfarr ? '' : 'selected'}>Readarr</option>
@@ -398,10 +511,7 @@ function booksPanel(settings, options) {
         </select>
       </label>
       <input type="hidden" name="bookEnabledSubmitted" value="1" />
-      <label class="checkbox">
-        <input type="checkbox" name="bookEnabled" ${service.enabled ? 'checked' : ''} />
-        <span>Enable the book integration</span>
-      </label>
+      ${switchField({ name: 'bookEnabled', checked: service.enabled, label: 'Enable the book integration' })}
       <label>Base URL
         <input type="url" name="bookUrl" value="${escapeHtml(
           settings[`services.${kind}.url`]
@@ -412,35 +522,62 @@ function booksPanel(settings, options) {
           settings[`services.${kind}.apiKey`]
         )}" autocomplete="off" placeholder="${shelfarr ? 'shf_…' : ''}" />
       </label>
+      ${libraryBlock}
       <div class="request-actions">
-        <button class="btn btn-sm" type="submit">Save</button>
         ${
           shelfarr
             ? ''
             : '<button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/options/book">Load folders and profiles</button>'
         }
-        <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/book">Save and test connection</button>
+        <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/book">Test connection</button>
       </div>
-    </form>
+    </div>
     ${shelfarr ? '' : profileStrip('readarr', 'Readarr', options)}
   </section>`
 }
 
-function plexPanel(settings) {
+function plexPanel(settings, plexLibraries = []) {
   const plex = plexSettings()
+  const chosen = String(settings['plex.libraries'] ?? '')
+    .split(/[\n,]/)
+    .map((value) => value.trim())
+    .filter(Boolean)
+  const libraries = Array.isArray(plexLibraries) ? plexLibraries : []
+  const hasConnection = Boolean(
+    String(settings['plex.url'] ?? '').trim() && String(settings['plex.token'] ?? '').trim()
+  )
 
-  return `<fieldset class="panel">
-    <legend>Plex <span class="badge badge-${plex.enabled ? 'approved' : 'pending'}">${
-      plex.enabled ? 'enabled' : 'disabled'
-    }</span></legend>
-    <form method="post" action="/settings" class="stack">
-      <input type="hidden" name="settingsSection" value="integrations" />
-      <input type="hidden" name="settingsTab" value="integrations" />
+  const libraryBlock = libraries.length
+    ? `<div class="rail-field">
+        <span>Libraries to sync</span>
+        <div class="toggle-list">${libraries
+          .map(
+            (library) =>
+              `<label class="switch"><input type="checkbox" name="plexLibrary" value="${escapeHtml(library.key)}" ${
+                !chosen.length || chosen.includes(library.key) ? 'checked' : ''
+              } /><span class="switch-track" aria-hidden="true"></span><span>${escapeHtml(library.title)} <span class="muted small">${
+                library.type === 'show' ? 'Shows' : 'Movies'
+              }</span></span></label>`
+          )
+          .join('')}</div>
+        <p class="muted small">Untick a library to leave it out of Plex scans and badges.</p>
+        <input type="hidden" name="plexLibrariesSubmitted" value="1" />
+      </div>`
+    : hasConnection
+      ? '<p class="muted small">Plex did not list its libraries. Check the URL and token, then test the connection.</p>'
+      : '<p class="muted small">Enter the Plex URL and token, then save to list the libraries.</p>'
+
+  return `<section class="panel service-panel">
+    <div class="service-head">
+      <span class="service-icon service-icon-plex">${serviceIcon('plex')}</span>
+      <h2>Plex</h2>
+      <span class="badge badge-${plex.enabled ? 'approved' : 'pending'}">${
+        plex.enabled ? 'enabled' : 'disabled'
+      }</span>
+    </div>
+    <div class="stack">
       <input type="hidden" name="plexEnabledSubmitted" value="1" />
-      <label class="checkbox">
-        <input type="checkbox" name="plexEnabled" ${plex.enabled ? 'checked' : ''} />
-        <span>Enable Plex integration</span>
-      </label>
+      ${switchField({ name: 'plexEnabled', checked: plex.enabled, label: 'Enable Plex integration' })}
       <label>Plex URL
         <input type="url" name="plexUrl" value="${escapeHtml(settings['plex.url'])}" placeholder="http://192.168.1.20:32400" />
       </label>
@@ -448,26 +585,24 @@ function plexPanel(settings) {
         <input type="password" name="plexToken" value="${escapeHtml(settings['plex.token'])}" autocomplete="off" />
       </label>
       <input type="hidden" name="plexLoginSubmitted" value="1" />
-      <label class="checkbox">
-        <input type="checkbox" name="plexLogin" ${settings['plex.login'] === 'true' ? 'checked' : ''} />
-        <span>Allow signing in with Plex</span>
-      </label>
+      ${switchField({ name: 'plexLogin', checked: settings['plex.login'] === 'true', label: 'Allow signing in with Plex' })}
       <input type="hidden" name="plexImportSubmitted" value="1" />
-      <label class="checkbox">
-        <input type="checkbox" name="plexImportWatchlist" ${settings['plex.importWatchlist'] === 'true' ? 'checked' : ''} />
-        <span>Copy a profile's Plex watchlist into its Discovarr watchlist when it signs in</span>
-      </label>
+      ${switchField({
+        name: 'plexImportWatchlist',
+        checked: settings['plex.importWatchlist'] === 'true',
+        label: "Copy a profile's Plex watchlist into its Discovarr watchlist when it signs in",
+      })}
+      ${libraryBlock}
       <p class="muted small">A Plex account that has never used this instance gets its own Discovarr account the first time it
         signs in, and picks its Plex profile when the account has more than one. A profile with a Plex Home PIN has to
         enter that PIN before it signs in.</p>
       <p class="muted small">Used to check that a title really is in Plex and to link cards straight to playback. The token is the
         <code>X-Plex-Token</code> value in any Plex item's <code>Get Info → View XML</code> link.</p>
       <div class="request-actions">
-        <button class="btn btn-sm" type="submit">Save</button>
-        <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/plex">Save and test connection</button>
+        <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/plex">Test connection</button>
       </div>
-    </form>
-  </fieldset>`
+    </div>
+  </section>`
 }
 
 function userRow(member, actor) {
@@ -519,7 +654,10 @@ export function settingsBody({
   tokens = [],
   newToken = null,
   notice,
-  error, newTokenScope }) {
+  error,
+  newTokenScope,
+  plexLibraries = [],
+}) {
   const sync = syncState()
   const current = SETTINGS_TABS.some(([key]) => key === tab) ? tab : 'general'
 
@@ -531,23 +669,19 @@ export function settingsBody({
     .map((id) => id.trim())
     .filter(Boolean)
   const services = cachedProviderChoices(40)
+  const displayLanguage = String(settings['discover.displayLanguage'] ?? 'en')
 
   const general = `<form method="post" action="/settings" class="stack">
       <input type="hidden" name="settingsSection" value="general" />
       <input type="hidden" name="settingsTab" value="general" />
+      ${saveBar()}
       <fieldset class="panel">
         <legend>Application</legend>
         <label>Application name <input type="text" name="appName" value="${escapeHtml(settings['app.name'])}" maxlength="60" /></label>
         <p class="muted small">Auto-approval is a per-account permission: tick
           <strong>Auto-approve own requests</strong> for someone in the Users tab and their
           requests go straight to Radarr or Sonarr instead of waiting for review.</p>
-        <button class="btn btn-sm" type="submit">Save application</button>
       </fieldset>
-    </form>
-
-    <form method="post" action="/settings" class="stack">
-      <input type="hidden" name="settingsSection" value="general" />
-      <input type="hidden" name="settingsTab" value="general" />
       <fieldset class="panel">
         <legend>API keys</legend>
         <label>TMDB API key
@@ -560,22 +694,15 @@ export function settingsBody({
           Audiobooks come from the Apple Books catalogue, because the Google Books API has no audiobook editions.
           Neither book app is needed for any of it.</p>
         <div class="request-actions">
-          <button class="btn btn-sm" type="submit">Save API keys</button>
-          <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/googlebooks">Save and test Google Books</button>
+          <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/googlebooks">Test Google Books</button>
         </div>
       </fieldset>
-    </form>
-
-    ${tokensPanel({ tokens, newToken, newTokenScope })}
-
-    <form method="post" action="/settings" class="stack">
-      <input type="hidden" name="settingsSection" value="general" />
-      <input type="hidden" name="settingsTab" value="general" />
       <fieldset class="panel">
         <legend>Streaming services</legend>
-        <label>Where-to-watch region
+        <label>Streaming region
           <select name="tmdbRegion">${regionOptions(settings['tmdb.region'])}</select>
         </label>
+        <p class="muted small">Show streaming sites by regional availability.</p>
         <div class="rail-field">
           <span>Streaming services you have</span>
           ${
@@ -595,7 +722,62 @@ export function settingsBody({
             that title on the service. Untick everything to turn the buttons off.</p>
           <input type="hidden" name="tmdbServicesSubmitted" value="1" />
         </div>
-        <button class="btn btn-sm" type="submit">Save streaming services</button>
+      </fieldset>
+      <fieldset class="panel">
+        <legend>Discovery and blocklist</legend>
+        <label>Display language
+          <select name="displayLanguage">${LANGUAGE_OPTIONS.map(
+            ([code, label]) => `<option value="${code}" ${code === displayLanguage ? 'selected' : ''}>${escapeHtml(label)}</option>`
+          ).join('')}</select>
+        </label>
+        <label>Discover region
+          <select name="discoverRegion">${regionOptions(settings['discover.region'], { allowAll: true })}</select>
+        </label>
+        <p class="muted small">Filter content by regional availability.</p>
+        <div class="rail-field">
+          <span>Discover language</span>
+          ${languageToggles('discoverLanguage', settings['discover.languages'])}
+          <p class="muted small">Filter content by original language. Leave every language unticked for All Languages.</p>
+        </div>
+        <label>Blocklist region
+          <select name="blocklistRegion">${regionOptions(settings['blocklist.region'], { allowAll: true })}</select>
+        </label>
+        <p class="muted small">Region used for blocklist content scanning (independent of discover settings).</p>
+        <div class="rail-field">
+          <span>Blocklist language</span>
+          ${languageToggles('blocklistLanguage', settings['blocklist.languages'])}
+          <p class="muted small">Language used for blocklist content scanning (independent of discover settings). Leave every language unticked for All Languages.</p>
+        </div>
+        <label>Blocklist content with tags
+          <input type="text" name="blocklistTags" value="${escapeHtml(settings['blocklist.tags'])}" placeholder="Search keywords…" />
+        </label>
+        <p class="muted small">Automatically add content with tags to the blocklist using the "Process Blocklisted Tags" job. Separate tags with commas.</p>
+        <label>Limit content blocklisted per tag <span class="badge badge-danger">Advanced</span>
+          <input type="number" name="blocklistLimitPerTag" min="1" max="200" value="${escapeHtml(settings['blocklist.limitPerTag'])}" />
+        </label>
+        <p class="muted small">The "Process Blocklisted Tags" job will blocklist this many pages into each sort. Larger numbers create a more accurate blocklist, but use more space.</p>
+        <div class="stack">
+          ${switchField({
+            name: 'hideAvailable',
+            checked: settings['discover.hideAvailable'] === 'true',
+            label: 'Hide Available Media',
+            badgeHtml: ' <span class="badge badge-warning">Experimental</span>',
+          })}
+          <p class="muted small">Hide available media from the discover pages but not search results.</p>
+          ${switchField({
+            name: 'hideBlocklisted',
+            checked: settings['discover.hideBlocklisted'] === 'true',
+            label: 'Hide Blocklisted Items',
+          })}
+          <p class="muted small">Hide blocklisted items from discover pages for all users with the "Manage Blocklist" permission.</p>
+          ${switchField({
+            name: 'hideRequested',
+            checked: settings['discover.hideRequested'] === 'true',
+            label: 'Hide Requested Media',
+          })}
+          <p class="muted small">Hide media that has been requested from the discover pages but not search results.</p>
+          <input type="hidden" name="discoverSubmitted" value="1" />
+        </div>
       </fieldset>
     </form>
 
@@ -603,12 +785,28 @@ export function settingsBody({
       <h2 style="margin: 0">Appearance</h2>
       <p class="muted small">The theme is saved to the account, so every device signed in as you paints the same one. It applies straight away.</p>
       ${themeSelect({ label: 'Theme' })}
-    </section>`
+    </section>
 
-  const integrations = `${servicePanel('radarr', 'Radarr', settings, options)}
-    ${servicePanel('sonarr', 'Sonarr', settings, options)}
-    ${booksPanel(settings, options)}
-    ${plexPanel(settings)}`
+    ${tokensPanel({ tokens, newToken, newTokenScope })}`
+
+  const bookKind = activeBookApp(settings)
+  const integrationDialogs = `${profileDialogs('radarr', 'Radarr', options)}${profileDialogs(
+    'sonarr',
+    'Sonarr',
+    options
+  )}${bookKind === 'shelfarr' ? '' : profileDialogs('readarr', 'Readarr', options)}`
+
+  const integrations = `<form method="post" action="/settings" class="stack">
+      <input type="hidden" name="settingsSection" value="integrations" />
+      <input type="hidden" name="settingsTab" value="integrations" />
+      <input type="hidden" name="profileTogglesSubmitted" value="1" />
+      ${saveBar()}
+      ${servicePanel('radarr', 'Radarr', settings, options)}
+      ${servicePanel('sonarr', 'Sonarr', settings, options)}
+      ${booksPanel(settings, options)}
+      ${plexPanel(settings, plexLibraries)}
+    </form>
+    ${integrationDialogs}`
 
   const usersTab = `<h2>Users</h2>
     <div class="user-list">${users.map((member) => userRow(member, user)).join('')}</div>
@@ -633,6 +831,7 @@ export function settingsBody({
     <form method="post" action="/settings" class="stack">
       <input type="hidden" name="settingsSection" value="notifications" />
       <input type="hidden" name="settingsTab" value="notifications" />
+      ${saveBar()}
       <fieldset class="panel">
         <legend>Webhook</legend>
         <label>Webhook URL
@@ -644,12 +843,6 @@ export function settingsBody({
         <label class="checkbox"><input type="checkbox" name="onFailure" ${settings['notifications.onFailure'] === 'true' ? 'checked' : ''} /> <span>Failed dispatch to Radarr/Sonarr</span></label>
         <p class="muted small">A Discord or Slack incoming webhook works; the payload is a plain JSON message.</p>
       </fieldset>
-      <button class="btn" type="submit">Save notification settings</button>
-    </form>
-
-    <form method="post" action="/settings" class="stack">
-      <input type="hidden" name="settingsSection" value="mail" />
-      <input type="hidden" name="settingsTab" value="notifications" />
       <fieldset class="panel">
         <legend>Email (SMTP)</legend>
         <label class="checkbox">
@@ -675,7 +868,6 @@ export function settingsBody({
         </div>
         <p class="muted small">Email goes to the users who turn it on in Account and tick the events they want.</p>
         <div class="row">
-          <button class="btn btn-sm" type="submit">Save mail settings</button>
           <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/mail">Send me a test message</button>
         </div>
       </fieldset>
@@ -746,23 +938,7 @@ export function settingsBody({
       </section>`
     : ''
 
-  const cachePanel = `<form method="post" action="/settings" class="stack panel">
-      <h2 style="margin: 0">Artwork cache</h2>
-      <p class="muted small">${cache.files} file(s), ${formatBytes(cache.bytes)}, in <code>${escapeHtml(cache.directory)}</code></p>
-      <input type="hidden" name="settingsSection" value="cache" />
-      <input type="hidden" name="settingsTab" value="tasks" />
-      <div class="row-grid">
-        <label>Maximum size (MB, 0 = unlimited)
-          <input type="number" name="cacheMaxMb" min="0" value="${escapeHtml(settings['cache.maxMb'])}" />
-        </label>
-        <label>Delete images older than (days, 0 = never)
-          <input type="number" name="cacheMaxAgeDays" min="0" value="${escapeHtml(settings['cache.maxAgeDays'])}" />
-        </label>
-      </div>
-      <button class="btn btn-sm" type="submit">Save cache limits</button>
-    </form>
-
-    <form method="post" action="/settings/cache/prune" class="panel">
+  const cachePanel = `<form method="post" action="/settings/cache/prune" class="panel">
       <h2 style="margin: 0">Prune now</h2>
       <p class="muted small">Removes images past those limits, least recently used first. Posters are fetched from TMDB again the next time they are shown.</p>
       <button class="btn btn-sm btn-ghost" type="submit">Prune cache</button>
@@ -809,24 +985,11 @@ export function settingsBody({
     <section class="panel">
       <h2 style="margin: 0">Database snapshots</h2>
       <p class="muted small">Written next to the database in <code>${escapeHtml(backup.directory)}</code>, by SQLite itself, so a copy is consistent while the app is running.</p>
-      <form method="post" action="/settings" class="stack">
-        <input type="hidden" name="settingsSection" value="backup" />
-        <input type="hidden" name="settingsTab" value="tasks" />
-        <div class="row-grid">
-          <label>Take one every (days, 0 = never)
-            <input type="number" name="backupIntervalDays" min="0" value="${escapeHtml(String(backup.intervalDays))}" />
-          </label>
-          <label>Snapshots to keep
-            <input type="number" name="backupKeep" min="1" max="365" value="${escapeHtml(String(backup.keep))}" />
-          </label>
-        </div>
-        <p class="muted small">Last automatic snapshot: ${
-          backup.lastRun ? escapeHtml(backup.lastRun.replace('T', ' ').slice(0, 19)) : 'never'
-        }${
-          backup.nextDue ? ` · next due ${escapeHtml(backup.nextDue.replace('T', ' ').slice(0, 16))}` : ''
-        }</p>
-        <button class="btn btn-sm" type="submit">Save backup schedule</button>
-      </form>
+      <p class="muted small">Last automatic snapshot: ${
+        backup.lastRun ? escapeHtml(backup.lastRun.replace('T', ' ').slice(0, 19)) : 'never'
+      }${
+        backup.nextDue ? ` · next due ${escapeHtml(backup.nextDue.replace('T', ' ').slice(0, 16))}` : ''
+      }</p>
 
       <form method="post" action="/settings/backup/now" class="row">
         <button class="btn btn-sm btn-ghost" type="submit">Back up now</button>
@@ -887,9 +1050,78 @@ export function settingsBody({
       </table>
     </section>`
 
+  const jobList = listJobs()
+  const cacheList = cacheRows()
+  const cacheRowHtml = (row) => `<tr>
+      <td data-label="Cache name">${escapeHtml(row.label)}</td>
+      <td data-label="Hits">${row.hits.toLocaleString('en-US')}</td>
+      <td data-label="Misses">${row.misses.toLocaleString('en-US')}</td>
+      <td data-label="Total keys">${row.totalKeys.toLocaleString('en-US')}</td>
+      <td data-label="Key size">${formatBytes(row.keyBytes)}</td>
+      <td data-label="Value size">${formatBytes(row.valueBytes)}</td>
+      <td><form method="post" action="/settings/cache/${encodeURIComponent(row.id)}/flush"><button class="btn btn-sm btn-danger" type="submit">Flush Cache</button></form></td>
+    </tr>`
+
+  const jobDialogs = jobList
+    .filter((job) => job.available !== false)
+    .map(
+      (job) => `<dialog class="dialog" id="job-${escapeHtml(job.id)}">
+        <form method="post" action="/settings/jobs/${encodeURIComponent(job.id)}" class="stack">
+          <h2 style="margin: 0">Edit ${escapeHtml(job.name)}</h2>
+          <p class="muted small">${job.type === 'COMMAND' ? 'Command job' : 'Process job'}. Last run: ${
+            job.lastRun ? escapeHtml(job.lastRun.replace('T', ' ').slice(0, 19)) : 'never'
+          }${job.lastResult ? ` · ${escapeHtml(job.lastResult.detail || (job.lastResult.ok ? 'ok' : 'failed'))}` : ''}</p>
+          <label>Run every (minutes, 0 disables)
+            <input type="number" name="jobMinutes" min="0" value="${escapeHtml(String(job.minutes))}" />
+          </label>
+          <input type="hidden" name="jobEnabledSubmitted" value="1" />
+          ${switchField({ name: 'jobEnabled', checked: job.enabled, label: 'Job is enabled' })}
+          <div class="request-actions">
+            <button class="btn" type="submit">Save schedule</button>
+            <button class="btn btn-ghost" type="button" data-dialog-close>Cancel</button>
+          </div>
+        </form>
+      </dialog>`
+    )
+    .join('')
+
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  const dataDirectory = dirname(diag.database.file)
+  const releaseUrl = `https://github.com/DaPrKid/Discovarr/releases/tag/v${APP_VERSION}`
+  const about = `<section class="panel about-panel">
+      <h2>About Discovarr</h2>
+      <table class="table about-table"><tbody>
+        <tr><th>Version</th><td><code>${escapeHtml(APP_VERSION)}</code> <span class="badge badge-approved">Up to Date</span></td></tr>
+        <tr><th>Total Media</th><td>${diag.counts.media}</td></tr>
+        <tr><th>Total Requests</th><td>${diag.counts.requests}</td></tr>
+        <tr><th>Data Directory</th><td><code>${escapeHtml(dataDirectory)}</code></td></tr>
+        <tr><th>Time Zone</th><td><code>${escapeHtml(timeZone)}</code></td></tr>
+      </tbody></table>
+      <h2>Getting Support</h2>
+      <table class="table about-table"><tbody>
+        <tr><th>Documentation</th><td><a class="inline-link" href="https://github.com/DaPrKid/Discovarr#readme" target="_blank" rel="noreferrer noopener">https://github.com/DaPrKid/Discovarr#readme</a></td></tr>
+        <tr><th>GitHub Issues</th><td><a class="inline-link" href="https://github.com/DaPrKid/Discovarr/issues" target="_blank" rel="noreferrer noopener">https://github.com/DaPrKid/Discovarr/issues</a></td></tr>
+        <tr><th>Releases</th><td><a class="inline-link" href="https://github.com/DaPrKid/Discovarr/releases" target="_blank" rel="noreferrer noopener">https://github.com/DaPrKid/Discovarr/releases</a></td></tr>
+      </tbody></table>
+      <h2>Support Discovarr</h2>
+      <table class="table about-table"><tbody>
+        <tr><th>Make a Contribution</th><td><a class="inline-link" href="https://github.com/DaPrKid/Discovarr" target="_blank" rel="noreferrer noopener">https://github.com/DaPrKid/Discovarr</a></td></tr>
+      </tbody></table>
+      <h2>Releases</h2>
+      <div class="release-card">
+        <div class="release-card-main">
+          <span class="badge badge-approved">Latest</span>
+          <span class="badge badge-info">Current</span>
+          <strong>Release v${escapeHtml(APP_VERSION)}</strong>
+        </div>
+        <a class="btn btn-sm" href="${releaseUrl}" target="_blank" rel="noreferrer noopener">View Changelog</a>
+      </div>
+    </section>`
+
   const tasks = `<form method="post" action="/settings" class="stack">
       <input type="hidden" name="settingsSection" value="tasks" />
       <input type="hidden" name="settingsTab" value="tasks" />
+      ${saveBar()}
       <fieldset class="panel">
         <legend>Library sync</legend>
         <label>Interval (minutes, 0 disables)
@@ -901,9 +1133,76 @@ export function settingsBody({
         <p class="muted small">A failed dispatch is retried after two minutes, then four, and so on. At 0 only a manual retry runs.</p>
         <p class="muted small">Last run: ${sync.lastRun ? escapeHtml(sync.lastRun.replace('T', ' ').slice(0, 19)) : 'never'}${sync.running ? ' · running now' : ''}</p>
         ${sync.lastSummary ? `<p class="muted small">Last result: ${escapeHtml(JSON.stringify(sync.lastSummary.services))}</p>` : ''}
-        <button class="btn btn-sm" type="submit">Save schedule</button>
+      </fieldset>
+      <fieldset class="panel">
+        <legend>Artwork cache</legend>
+        <p class="muted small">${cache.files} file(s), ${formatBytes(cache.bytes)}, in <code>${escapeHtml(cache.directory)}</code></p>
+        <div class="row-grid">
+          <label>Maximum size (MB, 0 = unlimited)
+            <input type="number" name="cacheMaxMb" min="0" value="${escapeHtml(settings['cache.maxMb'])}" />
+          </label>
+          <label>Delete images older than (days, 0 = never)
+            <input type="number" name="cacheMaxAgeDays" min="0" value="${escapeHtml(settings['cache.maxAgeDays'])}" />
+          </label>
+        </div>
+      </fieldset>
+      <fieldset class="panel">
+        <legend>Database snapshots</legend>
+        <div class="row-grid">
+          <label>Take one every (days, 0 = never)
+            <input type="number" name="backupIntervalDays" min="0" value="${escapeHtml(String(backup.intervalDays))}" />
+          </label>
+          <label>Snapshots to keep
+            <input type="number" name="backupKeep" min="1" max="365" value="${escapeHtml(String(backup.keep))}" />
+          </label>
+        </div>
+        <p class="muted small">Last automatic snapshot: ${
+          backup.lastRun ? escapeHtml(backup.lastRun.replace('T', ' ').slice(0, 19)) : 'never'
+        }${
+          backup.nextDue ? ` · next due ${escapeHtml(backup.nextDue.replace('T', ' ').slice(0, 16))}` : ''
+        }</p>
       </fieldset>
     </form>
+
+    <section class="panel">
+      <h2>Jobs</h2>
+      <p class="muted small">Discovarr performs certain maintenance tasks as regularly scheduled jobs, but they can also be manually triggered below. Manually running a job will not alter its schedule.</p>
+      <table class="table jobs-table">
+        <thead><tr><th>Job name</th><th>Type</th><th>Next execution</th><th></th></tr></thead>
+        <tbody>${jobList
+          .map(
+            (job) => `<tr>
+              <td data-label="Job name">${escapeHtml(job.name)}</td>
+              <td data-label="Type"><span class="badge ${job.type === 'COMMAND' ? 'badge-warning' : 'badge-info'}">${job.type}</span></td>
+              <td data-label="Next execution">${
+                job.available === false
+                  ? `<span class="badge badge-danger">Disabled</span> <span class="muted small">${escapeHtml(job.disabledReason ?? '')}</span>`
+                  : escapeHtml(jobNextLabel(job))
+              }</td>
+              <td class="job-actions">${
+                job.available === false
+                  ? ''
+                  : `<button class="btn btn-sm btn-warning" type="button" data-dialog-open="job-${escapeHtml(job.id)}">Edit</button>
+                <form method="post" action="/settings/jobs/${encodeURIComponent(job.id)}/run"><button class="btn btn-sm" type="submit">▶ Run Now</button></form>`
+              }</td>
+            </tr>`
+          )
+          .join('')}</tbody>
+      </table>
+    </section>
+    ${jobDialogs}
+
+    <section class="panel">
+      <h2>Cache</h2>
+      <p class="muted small">Discovarr caches requests to external API endpoints to optimize performance and avoid making unnecessary API calls.</p>
+      <table class="table cache-table">
+        <thead><tr><th>Cache name</th><th>Hits</th><th>Misses</th><th>Total keys</th><th>Key size</th><th>Value size</th><th></th></tr></thead>
+        <tbody>
+          ${cacheList.map(cacheRowHtml).join('')}
+          ${cacheRowHtml({ id: 'images', label: 'Artwork images', hits: 0, misses: 0, totalKeys: cache.files, keyBytes: 0, valueBytes: cache.bytes })}
+        </tbody>
+      </table>
+    </section>
 
     <form method="post" action="/settings/sync" class="panel">
       <h2 style="margin: 0">Run a sync now</h2>
@@ -925,9 +1224,11 @@ export function settingsBody({
           ? logs
           : current === 'tasks'
             ? tasks
-            : current === 'general'
-              ? general
-              : integrations
+            : current === 'about'
+              ? about
+              : current === 'general'
+                ? general
+                : integrations
 
   return `<h1>Settings</h1>
     ${alert({ notice, error })}
@@ -1021,7 +1322,7 @@ export function settingsFromBody(body) {
         (suffix) => body[`${kind}${suffix}`] !== undefined
       )
     ) ||
-    ['bookApp', 'bookUrl', 'bookApiKey', 'bookEnabled', 'bookEnabledSubmitted'].some(
+    ['bookApp', 'bookUrl', 'bookApiKey', 'bookEnabled', 'bookEnabledSubmitted', 'bookLibrariesSubmitted'].some(
       (key) => body[key] !== undefined
     )
 
@@ -1040,7 +1341,8 @@ export function settingsFromBody(body) {
       body.bookApp !== undefined ||
       body.bookUrl !== undefined ||
       body.bookApiKey !== undefined ||
-      body.bookEnabledSubmitted !== undefined
+      body.bookEnabledSubmitted !== undefined ||
+      body.bookLibrariesSubmitted !== undefined
     ) {
       const kind = bookAppFromBody(body)
       const other = kind === 'shelfarr' ? 'readarr' : 'shelfarr'
@@ -1052,6 +1354,13 @@ export function settingsFromBody(body) {
         input[kind].enabled = body.bookEnabled !== undefined
         input[other] = { ...input[other], enabled: false }
       }
+      if (body.bookLibrariesSubmitted !== undefined) {
+        input[kind].libraries = [].concat(body.bookLibrary ?? []).map(String)
+      }
+    }
+
+    if (body.profileTogglesSubmitted !== undefined) {
+      input.profileToggles = [].concat(body.profileOn ?? []).map(String)
     }
   }
 
@@ -1065,12 +1374,30 @@ export function settingsFromBody(body) {
     // form was posted", so clearing the list is possible.
     if (body.tmdbServicesSubmitted !== undefined) input.tmdbServices = body.tmdbService ?? []
     if (body.googleBooksApiKey !== undefined) input.googleBooksApiKey = body.googleBooksApiKey
+
+    if (body.discoverSubmitted !== undefined) {
+      input.discover = {
+        displayLanguage: body.displayLanguage,
+        region: body.discoverRegion,
+        languages: body.discoverLanguage ?? [],
+        hideAvailable: body.hideAvailable !== undefined,
+        hideBlocklisted: body.hideBlocklisted !== undefined,
+        hideRequested: body.hideRequested !== undefined,
+      }
+      input.blocklist = {
+        region: body.blocklistRegion,
+        languages: body.blocklistLanguage ?? [],
+        tags: body.blocklistTags,
+        limitPerTag: body.blocklistLimitPerTag,
+      }
+    }
   }
 
   if (
     body.plexUrl !== undefined ||
     body.plexToken !== undefined ||
-    body.plexEnabledSubmitted !== undefined
+    body.plexEnabledSubmitted !== undefined ||
+    body.plexLibrariesSubmitted !== undefined
   ) {
     input.plex = {}
     if (body.plexUrl !== undefined) input.plex.url = body.plexUrl
@@ -1079,6 +1406,9 @@ export function settingsFromBody(body) {
     if (body.plexLoginSubmitted !== undefined) input.plex.login = body.plexLogin !== undefined
     if (body.plexImportSubmitted !== undefined) {
       input.plex.importWatchlist = body.plexImportWatchlist !== undefined
+    }
+    if (body.plexLibrariesSubmitted !== undefined) {
+      input.plex.libraries = [].concat(body.plexLibrary ?? []).map(String)
     }
   }
 
@@ -1092,7 +1422,14 @@ export function settingsFromBody(body) {
     }
   }
 
-  if (section === 'mail') {
+  const mailForm =
+    section === 'mail' ||
+    (section === 'notifications' &&
+      ['smtpEnabled', 'smtpHost', 'smtpPort', 'smtpSecurity', 'smtpUser', 'smtpPassword', 'smtpFrom', 'smtpFromName'].some(
+        (key) => body[key] !== undefined
+      ))
+
+  if (mailForm) {
     input.smtp = {
       enabled: body.smtpEnabled !== undefined,
       host: body.smtpHost,
@@ -1111,13 +1448,13 @@ export function settingsFromBody(body) {
     if (body.maxAttempts !== undefined) input.maxAttempts = body.maxAttempts
   }
 
-  if (section === 'backup') {
+  if (section === 'backup' || (section === 'tasks' && body.backupIntervalDays !== undefined)) {
     input.backup = {}
     if (body.backupIntervalDays !== undefined) input.backup.intervalDays = body.backupIntervalDays
     if (body.backupKeep !== undefined) input.backup.keep = body.backupKeep
   }
 
-  if (section === 'cache') {
+  if (section === 'cache' || (section === 'tasks' && body.cacheMaxMb !== undefined)) {
     input.cache = {}
     if (body.cacheMaxMb !== undefined) input.cache.maxMb = body.cacheMaxMb
     if (body.cacheMaxAgeDays !== undefined) input.cache.maxAgeDays = body.cacheMaxAgeDays

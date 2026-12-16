@@ -180,11 +180,25 @@ before(async () => {
                 ],
               },
             }
-          : req.url.startsWith('/library/sections/1/all')
-            ? { MediaContainer: { Metadata: [{ ratingKey: '501', Guid: [{ id: 'tmdb://693134' }] }] } }
-            : req.url.startsWith('/library/sections/2/all')
-              ? { MediaContainer: { Metadata: [{ ratingKey: '601', Guid: [{ id: 'tmdb://95396' }] }] } }
-              : null
+          : req.url.startsWith('/library/recentlyAdded')
+            ? {
+                MediaContainer: {
+                  Metadata: [
+                    {
+                      ratingKey: '501',
+                      type: 'movie',
+                      librarySectionID: 1,
+                      librarySectionTitle: 'Movies',
+                      Guid: [{ id: 'tmdb://693134' }],
+                    },
+                  ],
+                },
+              }
+            : req.url.startsWith('/library/sections/1/all')
+              ? { MediaContainer: { Metadata: [{ ratingKey: '501', Guid: [{ id: 'tmdb://693134' }] }] } }
+              : req.url.startsWith('/library/sections/2/all')
+                ? { MediaContainer: { Metadata: [{ ratingKey: '601', Guid: [{ id: 'tmdb://95396' }] }] } }
+                : null
 
     res.writeHead(body ? 200 : 404, { 'content-type': 'application/json' })
     res.end(JSON.stringify(body ?? {}))
@@ -502,6 +516,14 @@ test('Plex availability is checked and linked from the cards', async () => {
   const detail = await (await fetch(`${baseUrl}/media/${dune.id}`, { headers: { cookie: adminCookie } })).text()
   assert.match(detail, /On Plex/)
   assert.match(detail, /library%2Fmetadata%2F501/)
+})
+
+test('the recently added Plex job scans only the recent list', async () => {
+  const response = await postForm('/settings/jobs/plex-recently-added/run', {})
+  assert.equal(response.status, 303)
+
+  const notice = new URL(String(response.headers.get('location')), baseUrl).searchParams.get('notice')
+  assert.match(notice, /1 recent title\(s\) in Plex/)
 })
 
 test('Discover carries the browse sidebar and pages degrade without TMDB', async () => {

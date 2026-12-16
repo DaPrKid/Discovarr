@@ -237,14 +237,15 @@ function applyShelfarrItemNow(item) {
   return { updated: !existing || !wasAvailable, completed, watched }
 }
 
-export async function syncLibrary({ actorId = null } = {}) {
+export async function syncLibrary({ actorId = null, kinds = null } = {}) {
   if (running) return { ok: false, error: 'A sync is already running' }
 
+  const list = Array.isArray(kinds) && kinds.length ? kinds : ['radarr', 'sonarr', 'readarr', 'shelfarr']
   running = true
   const summary = { started: new Date().toISOString(), services: {}, updated: 0, completed: 0, watched: 0, errors: [] }
 
   try {
-    for (const kind of ['radarr', 'sonarr', 'readarr', 'shelfarr']) {
+    for (const kind of list) {
       const service = serviceSummary(kind)
       if (!service.enabled || !service.configured) {
         summary.services[kind] = 'skipped'

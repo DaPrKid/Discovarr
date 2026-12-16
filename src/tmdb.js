@@ -1,4 +1,5 @@
 import { readBrandCache, writeBrandCache } from './brand-cache.js'
+import { noteCacheHit, noteCacheMiss, registerCache } from './caches.js'
 import { config } from './config.js'
 import { getSetting } from './db.js'
 import { MediaType } from './constants.js'
@@ -21,10 +22,15 @@ export async function tmdbGet(path, params = {}) {
   const key = tmdbApiKey()
   if (!key) throw new HttpError(503, 'TMDB is not configured. Add an API key in settings.')
 
+  // The chosen display language goes on every TMDB call unless the call names
+  // one itself. English stays en-US, the locale TMDB documents.
+  const locale = displayLocale()
+  const requestParams = params.language === undefined && locale ? { language: locale, ...params } : params
+
   // config.tmdbBaseUrl is overridable so tests (and TMDB mirrors) can point the
   // client at another host without touching the call sites.
   const url = new URL(`${config.tmdbBaseUrl}${path}`)
-  for (const [name, value] of Object.entries(params)) {
+  for (const [name, value] of Object.entries(requestParams)) {
     if (value !== undefined && value !== null && value !== '') url.searchParams.set(name, String(value))
   }
 
@@ -45,6 +51,27 @@ export async function tmdbGet(path, params = {}) {
   return response.json()
 }
 
+/** Maps the saved display language code to the locale TMDB expects. */
+function displayLocale() {
+  const code = String(getSetting('discover.displayLanguage') ?? 'en').trim().toLowerCase()
+  const locales = {
+    en: 'en-US',
+    es: 'es-ES',
+    fr: 'fr-FR',
+    de: 'de-DE',
+    it: 'it-IT',
+    ja: 'ja-JP',
+    ko: 'ko-KR',
+    hi: 'hi-IN',
+    pt: 'pt-PT',
+    zh: 'zh-CN',
+    sv: 'sv-SE',
+    da: 'da-DK',
+    no: 'nb-NO',
+  }
+  return locales[code] ?? 'en-US'
+}
+
 export function imageUrl(path, size = 'w342') {
   if (!path) return null
   return `${IMAGE_BASE}/${size}${path.startsWith('/') ? path : `/${path}`}`
@@ -63,6 +90,7 @@ export function normalizeTmdbItem(raw, fallbackType = null) {
     mediaType,
     title: isTv ? raw.name ?? raw.original_name ?? 'Untitled' : raw.title ?? raw.original_title ?? 'Untitled',
     overview: raw.overview ?? '',
+    originalLanguage: String(raw.original_language ?? '').toLowerCase(),
     releaseDate: (isTv ? raw.first_air_date : raw.release_date) ?? null,
     genres: (raw.genres ?? []).map((genre) => genre.name ?? genre).filter(Boolean),
     runtime: isTv ? raw.episode_run_time?.[0] ?? null : raw.runtime ?? null,
@@ -245,13 +273,25 @@ export function contentTypeOptions(mediaType) {
 const browseCache = new Map()
 const BROWSE_TTL_MS = 10 * 60 * 1000
 
+registerCache('tmdb', 'The Movie Database API', {
+  clear: () => browseCache.clear(),
+  entries: () => [...browseCache.entries()].map(([key, entry]) => [key, entry.value]),
+})
+
 /** Browsing shelves change slowly; caching them keeps page loads quick. */
 async function cachedJson(key, loader) {
-  const hit = browseCache.get(key)
-  if (hit && Date.now() - hit.at < BROWSE_TTL_MS) return hit.value
+  // The display language is added inside tmdbGet, so it belongs in the cache
+  // key too; otherwise a language change would keep serving the old text.
+  const cacheKey = `${displayLocale()}:${key}`
+  const hit = browseCache.get(cacheKey)
+  if (hit && Date.now() - hit.at < BROWSE_TTL_MS) {
+    noteCacheHit('tmdb')
+    return hit.value
+  }
 
+  noteCacheMiss('tmdb')
   const value = await loader()
-  browseCache.set(key, { at: Date.now(), value })
+  browseCache.set(cacheKey, { at: Date.now(), value })
   return value
 }
 
@@ -324,6 +364,10 @@ export function discoverQuery(mediaType, filters = {}, sort = 'popular') {
   if (filters.rating) query['vote_average.gte'] = String(filters.rating)
   if (filters.votes) query['vote_count.gte'] = String(filters.votes)
   if (filters.language) query.with_original_language = filters.language
+
+  // The saved discover region narrows films to releases in that region.
+  const region = String(getSetting('discover.region') ?? '').trim().toUpperCase()
+  if (!isTv && region && !query.region) query.region = region
 
   return query
 }

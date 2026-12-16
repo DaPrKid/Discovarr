@@ -594,7 +594,9 @@ export function getMediaByExternalId(externalId, mediaType) {
 }
 
 export function setMediaStatus(id, status) {
-  db.prepare('UPDATE media SET status = ? WHERE id = ?').run(status, Number(id))
+  // The changed-row count lets a caller tell a real status change from a row
+  // that already held that status, so a repeated job does not count it again.
+  return db.prepare('UPDATE media SET status = ? WHERE id = ?').run(status, Number(id)).changes
 }
 
 /** Fills artwork on a title that was seeded or imported without it. */
@@ -805,6 +807,19 @@ export function listRequestsForMedia(mediaId) {
     .prepare(`${REQUEST_SELECT} WHERE r.media_id = ? ORDER BY r.created_at DESC`)
     .all(Number(mediaId))
     .map(mapRequest)
+}
+
+/** Keys "mediaType:tmdbId" for titles with an open request (pending or approved). */
+export function listRequestedMediaKeys() {
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT m.media_type, m.tmdb_id
+       FROM requests r JOIN media m ON m.id = r.media_id
+       WHERE r.status IN (?, ?)`
+    )
+    .all(MediaRequestStatus.PENDING, MediaRequestStatus.APPROVED)
+
+  return new Set(rows.map((row) => `${row.media_type}:${row.tmdb_id}`))
 }
 
 export function getRequestById(id) {

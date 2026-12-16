@@ -981,3 +981,37 @@ test('a slow JustWatch cannot hold up a title page', async () => {
   assert.doesNotMatch(html, /btn-watch/)
   assert.ok(elapsed < 3500, `the title page took ${elapsed} ms`)
 })
+
+test('the blocklist job counts only new rows on a second run', async () => {
+  const saved = await fetch(`${baseUrl}/settings`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie: adminCookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams([
+      ['settingsSection', 'general'],
+      ['settingsTab', 'general'],
+      ['discoverSubmitted', '1'],
+      ['blocklistTags', 'reality'],
+      ['blocklistLimitPerTag', '1'],
+    ]).toString(),
+  })
+  assert.equal(saved.status, 303)
+
+  const run = async () => {
+    const response = await fetch(`${baseUrl}/settings/jobs/blocklist-tags/run`, {
+      method: 'POST',
+      headers: { cookie: adminCookie },
+      redirect: 'manual',
+    })
+    assert.equal(response.status, 303)
+    return new URL(String(response.headers.get('location')), baseUrl).searchParams.get('notice')
+  }
+
+  const first = await run()
+  assert.match(first, /finished: \d+ new title\(s\) blocklisted/)
+  assert.doesNotMatch(first, /finished: 0 new title\(s\)/)
+
+  const second = await run()
+  assert.match(second, /finished: 0 new title\(s\) blocklisted/)
+  assert.match(second, /already blocklisted/)
+})
