@@ -120,7 +120,8 @@ function notificationPanel(items) {
       ${list}
       ${
         items.length
-          ? `<form class="notif-pop-foot" method="post" action="/notifications/clear">
+          ? `<form class="notif-pop-foot" method="post" action="/notifications/clear" data-notif-clear>
+              <input type="hidden" name="returnTo" value="" />
               <button class="btn btn-sm btn-ghost" type="submit">Clear notifications</button>
             </form>`
           : ''
@@ -472,6 +473,50 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
         var toggle = document.querySelector('[data-notif-toggle]')
         var pop = document.getElementById('notif-pop')
         if (!toggle || !pop) return
+        var clearForm = pop.querySelector('[data-notif-clear]')
+        if (clearForm) {
+          var returnField = clearForm.querySelector('[name="returnTo"]')
+          var here = window.location.pathname + window.location.search
+          if (returnField) returnField.value = here
+          clearForm.addEventListener('submit', function (event) {
+            if (!window.fetch) return
+            event.preventDefault()
+            var button = clearForm.querySelector('button[type="submit"]')
+            if (button) button.disabled = true
+            fetch(clearForm.action, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: {
+                accept: 'application/json',
+                'content-type': 'application/x-www-form-urlencoded'
+              },
+              body: 'returnTo=' + encodeURIComponent(here)
+            })
+              .then(function (response) {
+                if (!response.ok) throw new Error('Could not clear notifications')
+                pop.querySelectorAll('.notif-list, .notif-pop-foot').forEach(function (node) {
+                  node.remove()
+                })
+                if (!pop.querySelector('.notif-empty')) {
+                  var empty = document.createElement('p')
+                  empty.className = 'muted small notif-empty'
+                  empty.textContent = 'Nothing yet. Approvals, declines and titles arriving show up here.'
+                  var head = pop.querySelector('.notif-pop-head')
+                  if (head) head.insertAdjacentElement('afterend', empty)
+                }
+                var badge = toggle.querySelector('.bell-count')
+                if (badge) badge.remove()
+                document.querySelectorAll('.menu-count').forEach(function (node) {
+                  node.remove()
+                })
+                toggle.setAttribute('aria-label', 'Notifications')
+                toggle.setAttribute('title', 'Notifications')
+              })
+              .catch(function () {
+                if (button) button.disabled = false
+              })
+          })
+        }
         function close() {
           pop.hidden = true
           toggle.setAttribute('aria-expanded', 'false')

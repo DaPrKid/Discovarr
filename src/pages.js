@@ -4909,19 +4909,31 @@ export function registerPageRoutes(router) {
     // Clearing is the bell menu's own action, so it works as a plain form post and
   // needs no script to empty the panel. It returns to the page the bell was on:
   // emptying a list is not a reason to leave the shelf you were reading.
-  router.post('/notifications/clear', ({ req, res }) => {
+  router.post('/notifications/clear', async ({ req, res }) => {
     const user = requireUser(req)
     store.clearNotifications(user.id)
 
-    let back = '/'
-    try {
-      const referer = new URL(String(req.headers.referer ?? ''))
-      if (referer.pathname.startsWith('/')) back = `${referer.pathname}${referer.search}`
-    } catch {
-      // No referer, or one that is not a URL: the Discover page is a safe home.
+    // The bell clears in place when script is available, so the page and its
+    // scroll position do not move.
+    if (wantsJson(req)) {
+      sendJson(res, 200, { ok: true })
+      return
     }
 
-    redirect(res, back)
+    // A form post without script carries the current page in returnTo. Older
+    // browsers fall back to the referer, and the Discover page is the last resort.
+    const body = await readBody(req).catch(() => ({}))
+    let back = safeReturn(body.returnTo, '')
+    if (!back) {
+      try {
+        const referer = new URL(String(req.headers.referer ?? ''))
+        if (referer.pathname.startsWith('/')) back = `${referer.pathname}${referer.search}`
+      } catch {
+        // No referer, or one that is not a URL: the Discover page is a safe home.
+      }
+    }
+
+    redirect(res, back || '/')
   })
 
   router.get('/account', ({ req, res, url }) => {

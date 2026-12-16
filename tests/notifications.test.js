@@ -242,6 +242,31 @@ test('the bell panel clears the notifications it shows', async () => {
   assert.doesNotMatch(after, /action="\/notifications\/clear"/)
 })
 
+test('clearing the bell keeps the page and answers script in place', async () => {
+  const html = await (await get('/notifications', requesterCookie)).text()
+  assert.match(html, /data-notif-clear/)
+  assert.match(html, /name="returnTo"/)
+
+  // The script clears in place: no redirect, so the page does not move.
+  const answered = await fetch(`${baseUrl}/notifications/clear`, {
+    method: 'POST',
+    headers: {
+      cookie: requesterCookie,
+      accept: 'application/json',
+      'content-type': 'application/x-www-form-urlencoded',
+    },
+    body: 'returnTo=%2Fbooks%3Fpage%3D2',
+    redirect: 'manual',
+  })
+  assert.equal(answered.status, 200)
+  assert.deepEqual(await answered.json(), { ok: true })
+
+  // Without script, the posted path survives even when no referer is sent.
+  const fallback = await postForm('/notifications/clear', { returnTo: '/books?page=2' }, requesterCookie)
+  assert.equal(fallback.status, 303)
+  assert.equal(fallback.headers.get('location'), '/books?page=2')
+})
+
 test('bulk approve handles the ticked requests in one post', async () => {
   await postForm('/media/2/request', { returnTo: '/' }, requesterCookie)
   const pending = await pendingRequests()
