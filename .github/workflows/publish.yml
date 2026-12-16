@@ -1,7 +1,8 @@
 name: Publish image
 
 # Publishes ghcr.io/<owner>/discovarr. A version tag (v0.3.0 -> 0.3.0, plus
-# latest) or a manual run (tagged main) builds and pushes the image.
+# latest) or a manual run on main (tagged main, plus latest) builds and pushes
+# the image.
 #
 # The package is public, like the repository: Unraid Community Apps installs it
 # without credentials, so an anonymous pull has to keep working.
@@ -36,7 +37,11 @@ jobs:
             echo "EXTRA_TAG=latest" >> "$GITHUB_ENV"
           else
             echo "VERSION=main" >> "$GITHUB_ENV"
-            echo "EXTRA_TAG=" >> "$GITHUB_ENV"
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              echo "EXTRA_TAG=latest" >> "$GITHUB_ENV"
+            else
+              echo "EXTRA_TAG=" >> "$GITHUB_ENV"
+            fi
           fi
 
       - name: Push with the workflow token, no personal token needed

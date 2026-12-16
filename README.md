@@ -86,10 +86,10 @@ also what lets an Unraid Community Apps install pull it with no credentials.
 docker pull ghcr.io/daprkid/discovarr:2.0.0
 ```
 
-Tags are the bare version (`0.3.0`), `latest` for tagged releases, and
-`sha-<commit>`. Every publish ends by pulling the tag it just pushed
-anonymously, so a package that quietly went private fails the build instead of
-the install.
+Tags are the bare version (`0.3.0`), `latest` for tagged releases and manual
+runs on `main`, and `sha-<commit>`. A manual run on `main` also publishes the
+`main` tag. Every publish ends by pulling the tag it just pushed anonymously, so
+a package that quietly went private fails the build instead of the install.
 
 ### Updating
 
