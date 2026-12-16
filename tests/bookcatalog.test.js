@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { MediaRequestStatus } from '../src/constants.js'
+import { MediaRequestStatus, MediaStatus } from '../src/constants.js'
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 const GOOGLE_KEY = 'test-google-books-key'
@@ -302,6 +302,7 @@ test('the Books tab fills itself from Google Books without Readarr', async () =>
   assert.match(html, /href="\/books\?type=book"/)
   assert.match(html, /href="\/books\?type=audiobook"/)
   assert.match(html, /Recommendations/)
+  assert.match(html, /data-search-auto/)
   assert.match(html, /action="\/media\/\d+\/request"/)
   assert.doesNotMatch(html, /Google Books<\/a>/)
   // The cover link Google sends over http is upgraded.
@@ -432,6 +433,12 @@ test('a catalogue card files a request like any other title', async () => {
   const detail = await (await get(`/media/${dune.id}`)).text()
   assert.match(detail, /Requested/)
 
+  // A second search shows the book as requested instead of offering the
+  // request button again.
+  const searched = await (await get('/books?q=Dune')).text()
+  assert.match(searched, /badge-pending">Requested/)
+  assert.doesNotMatch(searched, new RegExp(`action="/media/${dune.id}/request"`))
+
   // The Recommendations section follows the author of that request.
   const suggestions = await (await get('/books?section=recommendations')).text()
   assert.match(suggestions, /Book recommendations/)
@@ -439,6 +446,37 @@ test('a catalogue card files a request like any other title', async () => {
   // Dune was asked for, so only the author's other book is suggested.
   assert.match(suggestions, /class="media-title" href="\/media\/\d+">Dune Messiah/)
   assert.doesNotMatch(suggestions, /class="media-title" href="\/media\/\d+">Dune<\/a>/)
+})
+
+test('a requested catalogue book stays marked Requested beside a library copy', async () => {
+  const db = new DatabaseSync(join(dataDir, 'db.sqlite'))
+  let ownedId
+  try {
+    const created = db
+      .prepare(
+        `INSERT INTO media (tmdb_id, media_type, title, overview, release_date, genres, author, status, created_at)
+         VALUES (?, 'book', 'Dune', 'A desert planet and a family that loses it.', '1965-08-01', '[]', 'Frank Herbert', ?, ?)`
+      )
+      .run(990001, MediaStatus.UNKNOWN, new Date().toISOString())
+    ownedId = Number(created.lastInsertRowid)
+  } finally {
+    db.close()
+  }
+
+  try {
+    const html = await (await get('/books?q=Dune')).text()
+    // The library copy replaces the catalogue row, but the active request from
+    // the catalogue row still travels with it.
+    assert.match(html, /class="badge badge-pending">Requested/)
+    assert.doesNotMatch(html, new RegExp(`action="/media/${ownedId}/request"`))
+  } finally {
+    const cleanup = new DatabaseSync(join(dataDir, 'db.sqlite'))
+    try {
+      cleanup.prepare('DELETE FROM media WHERE id = ?').run(ownedId)
+    } finally {
+      cleanup.close()
+    }
+  }
 })
 
 test('a bad key shows a readable error instead of a broken shelf', async () => {
@@ -464,7 +502,11 @@ test('a bad key shows a readable error instead of a broken shelf', async () => {
 })
 
 test('a series without volume numbers names the run and lists every book', async () => {
-  await (await get('/books?q=Unfortunate')).text()
+  const found = await (await get('/books?q=Unfortunate')).text()
+  // Only matching catalogue results stay, so unrelated books from the same
+  // catalogue batch do not appear in the search.
+  assert.doesNotMatch(found, /A Cook Book/)
+  assert.doesNotMatch(found, /Testing Saga/)
 
   const books = await (await get('/api/v1/media?type=book&limit=100')).json()
   const first = books.results.find(

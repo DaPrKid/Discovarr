@@ -140,7 +140,7 @@ function tabIcon(path) {
  * Google Books key gets a fifth, Books, right after Discover.
  */
 const TABS = [
-  ['discover', '/', 'Discover', '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>'],
+  ['discover', '/', 'Cinema', '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>'],
   ['calendar', '/calendar', 'Calendar', '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3.5v3M16 3.5v3"/>'],
   ['watchlist', '/watchlist', 'Watchlist', '<path d="M6.5 3.5h11a1 1 0 0 1 1 1v16l-6.5-4.2L5.5 20.5v-16a1 1 0 0 1 1-1z"/>'],
   ['requests', '/requests', 'Requests', '<path d="M3.5 12.5 6 5.5h12l2.5 7v5.5a1.5 1.5 0 0 1-1.5 1.5h-13a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M3.5 12.5h4.5l1 2.5h6l1-2.5h4.5"/>'],
@@ -151,7 +151,7 @@ function navigation({ user, active, appName, canManageSettings }) {
   const booksOn =
     serviceSummary('readarr').enabled || serviceSummary('shelfarr').enabled || bookCatalogConfigured()
   const items = [
-    ['discover', '/', 'Discover'],
+    ['discover', '/', 'Cinema'],
     ['calendar', '/calendar', 'Calendar'],
     ['watchlist', '/watchlist', 'Watchlist'],
     ['requests', '/requests', 'Requests'],
@@ -1200,6 +1200,38 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
         })
       })()
 
+      // A search box starts its search after a short pause in typing, so a
+      // person does not have to press Enter or the Search button. The button
+      // and Enter still submit at once, and without this script the form works
+      // the same way it did before.
+      ;(function () {
+        var forms = document.querySelectorAll('form.search[data-search-auto]')
+        if (!forms.length) return
+        forms.forEach(function (form) {
+          var input = form.querySelector('input[type=search]')
+          if (!input) return
+          var timer = null
+          var initial = input.value.trim()
+
+          function stop() {
+            clearTimeout(timer)
+            timer = null
+          }
+
+          input.addEventListener('input', function () {
+            stop()
+            var value = input.value.trim()
+            if (value.length < 2 || value === initial) return
+            timer = setTimeout(function () {
+              if (input.value.trim() === initial) return
+              if (form.requestSubmit) form.requestSubmit()
+              else form.submit()
+            }, 3000)
+          })
+          form.addEventListener('submit', stop)
+        })
+      })()
+
       // The filter panel applies as soon as a toggle or menu changes; the
       // Apply button keeps it usable (and submit-only) without this script.
       ;(function () {
@@ -1665,6 +1697,9 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
   // the TMDB-backed page for a title that has not been requested yet.
   const href = entry ? `/media/${entry.id}` : `/title/${mediaType}/${item.tmdbId}`
   const title = escapeHtml(view.title ?? item.title)
+  // Plex takes the badge and play action when a title is on Plex and on a
+  // streaming service at the same time.
+  const stream = plex ? null : watch
   // Hover previews look a title up on TMDB; a book id is a Readarr id and
   // would ask for a film with the same number, so books get no preview.
   const preview =
@@ -1681,25 +1716,29 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
 
   return `<article class="media-card">
     <a href="${href}" class="poster-link"${preview}>${poster(view)}${
-      plex ? '<span class="plex-ribbon" title="Available on Plex">Plex</span>' : ''
-    }</a>${
-      // The service the household already pays for carries this title: the
-      // Plex ribbon's counterpart, with the play icon straight to the title.
-      watch
-        ? `<a class="watch-pin" href="${escapeHtml(watch.url)}" target="_blank" rel="noreferrer noopener" title="Play ${escapeHtml(
-            view.title ?? item.title ?? ''
-          )} on ${escapeHtml(watch.name)}" aria-label="Play ${escapeHtml(
-            view.title ?? item.title ?? ''
-          )} on ${escapeHtml(watch.name)}">▶</a>`
-        : ''
-    }
+      plex
+        ? '<span class="plex-ribbon" title="Available on Plex">Plex</span>'
+        : stream
+          ? `<span class="watch-ribbon" title="Available on ${escapeHtml(
+              stream.name
+            )}">▶ ${escapeHtml(stream.name)}</span>`
+          : ''
+    }</a>
     <div class="media-body">
       <a class="media-title" href="${href}"${preview}>${title}</a>
       <p class="media-meta">${escapeHtml(meta)}${year ? ` · ${escapeHtml(year)}` : ''}</p>
       <div class="media-actions">${requestAction(item, entry, returnTo, plex)}${
         plex
           ? `<a class="btn btn-sm btn-plex" href="${escapeHtml(plex.playUrl)}" target="_blank" rel="noreferrer noopener" title="Play ${title} on Plex" aria-label="Play ${title} on Plex">▶ Play</a>`
-          : ''
+          : stream
+            ? `<a class="btn btn-sm btn-watch" href="${escapeHtml(
+                stream.url
+              )}" target="_blank" rel="noreferrer noopener" title="Play ${escapeHtml(
+                view.title ?? item.title ?? ''
+              )} on ${escapeHtml(stream.name)}" aria-label="Play ${escapeHtml(
+                view.title ?? item.title ?? ''
+              )} on ${escapeHtml(stream.name)}">▶ Play</a>`
+            : ''
       }</div>
     </div>
   </article>`

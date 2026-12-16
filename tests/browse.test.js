@@ -964,12 +964,49 @@ test('a ticked service plays the title on that service, not a search page', asyn
   assert.match(tasks, /last lookup (ok|failed)/)
 })
 
-test('a card carries a play pin for a service the household owns', async () => {
+test('a card carries a play ribbon and button for a service the household owns', async () => {
   const html = await (await page('/')).text()
-  assert.match(html, /class="watch-pin" href="https:\/\/www\.netflix\.com\/title\/80100172"/)
-  // Only the title the catalogue answered for gets a pin: the grid reads the
+  assert.match(html, /class="watch-ribbon" title="Available on Netflix">▶ Netflix</)
+  assert.match(html, /class="btn btn-sm btn-watch" href="https:\/\/www\.netflix\.com\/title\/80100172"/)
+  assert.match(html, /title="Play Trending 1-0 on Netflix"/)
+  // Only the title the catalogue answered for gets a ribbon: the grid reads the
   // cache, it does not block on every poster.
-  assert.equal((html.match(/class="watch-pin"/g) ?? []).length, 1)
+  assert.equal((html.match(/class="watch-ribbon"/g) ?? []).length, 1)
+  assert.equal((html.match(/class="btn btn-sm btn-watch"/g) ?? []).length, 1)
+  assert.doesNotMatch(html, /watch-pin/)
+})
+
+test('Plex keeps the badge and play button when streaming also has the title', async () => {
+  const previousDb = process.env.DATABASE_FILE
+  const temp = mkdtempSync(join(tmpdir(), 'discovarr-card-'))
+  process.env.DATABASE_FILE = join(temp, 'db.sqlite')
+  try {
+    const { mediaCard } = await import('../src/views.js')
+    const both = mediaCard(
+      { mediaType: 'movie', tmdbId: 100, title: 'On Both' },
+      {
+        plex: { playUrl: 'https://app.plex.tv/desktop/#!/server/machine-1', library: 'Movies' },
+        watch: { name: 'Netflix', url: 'https://www.netflix.com/title/80100172' },
+      }
+    )
+
+    assert.match(both, /class="plex-ribbon" title="Available on Plex">Plex</)
+    assert.match(both, /title="Play On Both on Plex"/)
+    assert.match(both, /class="btn btn-sm btn-plex"/)
+    assert.doesNotMatch(both, /watch-ribbon|btn-watch|netflix\.com/)
+
+    const streamOnly = mediaCard(
+      { mediaType: 'movie', tmdbId: 101, title: 'Stream Only' },
+      { watch: { name: 'Netflix', url: 'https://www.netflix.com/title/80100172' } }
+    )
+    assert.match(streamOnly, /class="poster-link"[^>]*>[\s\S]*?class="watch-ribbon"/)
+    assert.match(streamOnly, /class="media-actions">[\s\S]*?class="btn btn-sm btn-watch"/)
+    assert.doesNotMatch(streamOnly, /plex-ribbon|watch-pin/)
+  } finally {
+    if (previousDb === undefined) delete process.env.DATABASE_FILE
+    else process.env.DATABASE_FILE = previousDb
+    rmSync(temp, { recursive: true, force: true })
+  }
 })
 
 test('a slow JustWatch cannot hold up a title page', async () => {

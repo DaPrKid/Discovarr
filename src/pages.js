@@ -1086,12 +1086,12 @@ function discoverBody({
 
   return discoverLayout(
     '',
-    `<div class="page-head">
+    `<div class="page-head discover-head">
       <div>
         <h1>${query ? `Results for “${escapeHtml(query)}”` : 'Discover'}</h1>
         <p class="muted">${escapeHtml(`${subtitle}${narrowed}`)}</p>
       </div>
-      <form class="search" method="get" action="/" data-suggest="/search/suggest">
+      <form class="search" method="get" action="/" data-suggest="/search/suggest" data-search-auto>
         ${type !== 'all' ? `<input type="hidden" name="type" value="${escapeHtml(type)}" />` : ''}
         <input type="search" name="q" value="${escapeHtml(query)}" placeholder="Search titles" aria-label="Search titles" />
         <button class="btn btn-ghost" type="submit">Search</button>
@@ -1164,20 +1164,47 @@ function bookHref(filters, patch = {}) {
   return `/books${search.size ? `?${search}` : ''}`
 }
 
+const BOOK_QUERY_FILLER = new Set([
+  'a',
+  'an',
+  'and',
+  'are',
+  'as',
+  'at',
+  'by',
+  'for',
+  'from',
+  'in',
+  'is',
+  'it',
+  'of',
+  'on',
+  'or',
+  'the',
+  'to',
+  'with',
+])
+
+/** The meaningful words a book search must match, ignoring filler words. */
+function bookSearchTerms(query) {
+  const words = String(query ?? '')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+  const needed = words.filter((word) => word.length > 1 && !BOOK_QUERY_FILLER.has(word))
+  return needed.length ? needed : words.filter((word) => word.length > 1)
+}
+
 /** One shelf, filtered the same way on the server, so it works without script. */
-function filterBooks(items, filters, fresh = new Set()) {
-  const query = filters.q.toLowerCase()
+function filterBooks(items, filters) {
+  const terms = bookSearchTerms(filters.q)
 
   const kept = items.filter((item) => {
-    // Rows that arrived from this request's catalogue search already matched
-    // it; their description often does not repeat the word, so they skip the
-    // local query. Older rows still have to match.
-    if (
-      query &&
-      !fresh.has(item.tmdbId) &&
-      ![item.title, item.author, item.overview].some((field) => String(field ?? '').toLowerCase().includes(query))
-    ) {
-      return false
+    if (terms.length) {
+      const text = [item.title, item.author, item.overview, item.publisher, ...(item.genres ?? [])]
+        .map((value) => String(value ?? '').toLowerCase())
+        .join(' ')
+      if (!terms.every((term) => text.includes(term))) return false
     }
     if (filters.type !== 'all' && item.mediaType !== filters.type) return false
     if (filters.author && item.author !== filters.author) return false
@@ -1212,15 +1239,48 @@ function mergeBookShelf(items) {
     owned.get(name).push(item)
   }
 
-  return items.filter((item) => {
-    if (!item.catalogId) return true
+  // A request can sit on the catalogue row while the library row wins the
+  // merge. Carry that request and any advanced status onto the kept row so the
+  // shelf card still reads as Requested (or Available) instead of offering a
+  // second request.
+  const statusOrder = [
+    MediaStatus.UNKNOWN,
+    MediaStatus.PENDING,
+    MediaStatus.PROCESSING,
+    MediaStatus.PARTIALLY_AVAILABLE,
+    MediaStatus.AVAILABLE,
+  ]
+  const mergeStatus = (left, right) => {
+    const leftRank = statusOrder.indexOf(left)
+    const rightRank = statusOrder.indexOf(right)
+    return rightRank > leftRank ? right : left
+  }
+  const patches = new Map()
+  const dropped = new Set()
+  for (const item of items) {
+    if (!item.catalogId) continue
     const copies = owned.get(key(item))
-    if (!copies) return true
+    if (!copies) continue
     // A numbered catalogue volume only merges with the copy of that volume;
     // an unnumbered title merges with the library's copy of the same book.
     const number = bookSeriesNumber(item)
-    return !copies.some((copy) => number === null || bookSeriesNumber(copy) === number)
-  })
+    const copy = copies.find((candidate) => number === null || bookSeriesNumber(candidate) === number)
+    if (!copy) continue
+    dropped.add(item)
+    const current = patches.get(copy) ?? {
+      status: copy.status,
+      activeRequests: copy.activeRequests ?? 0,
+      myActiveRequests: copy.myActiveRequests ?? 0,
+    }
+    current.status = mergeStatus(current.status, item.status)
+    current.activeRequests += item.activeRequests ?? 0
+    current.myActiveRequests += item.myActiveRequests ?? 0
+    patches.set(copy, current)
+  }
+
+  return items
+    .filter((item) => !dropped.has(item))
+    .map((item) => (patches.has(item) ? { ...item, ...patches.get(item) } : item))
 }
 
 /**
@@ -1711,7 +1771,7 @@ function booksBody({ items, filters, page, totalPages, enabled, configured, cata
   return `<div class="books-page">
     <div class="page-head">
       <h1>${heading}</h1>
-      <form class="search" method="get" action="/books">
+      <form class="search" method="get" action="/books" data-search-auto>
         <input type="search" name="q" value="${escapeHtml(filters.q)}" placeholder="Search title, author or description" aria-label="Search books" />
         ${hiddenFields}
         <button class="btn btn-ghost" type="submit">Search</button>
@@ -3528,11 +3588,9 @@ export function registerPageRoutes(router) {
     // No Readarr needed: Google Books and Apple Books fill the shelf. A
     // catalogue that cannot answer still leaves the shelf readable.
     let catalogError = null
-    let fresh = new Set()
     if (catalog) {
       const result = await importBookCatalog({ query: filters.q, pages: filters.pages })
       catalogError = result.errors[0] ?? null
-      fresh = new Set(result.ids ?? [])
     }
 
     const all = mergeBookShelf([
@@ -3542,7 +3600,7 @@ export function registerPageRoutes(router) {
     const scoped = filters.type === 'all' ? all : all.filter((item) => item.mediaType === filters.type)
     // Recommendations follow the authors this account already asked for.
     const shelf = filters.section === 'recommendations' ? recommendBooks(scoped, user.id) : scoped
-    const filtered = filterBooks(shelf, filters, fresh)
+    const filtered = filterBooks(shelf, filters)
     // Two rows of covers fill the window: the grid asks for twelve, and the
     // pager moves through the rest.
     const totalPages = Math.max(1, Math.ceil(filtered.length / BOOK_PER_PAGE))

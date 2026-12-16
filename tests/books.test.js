@@ -352,11 +352,12 @@ test('the books page shows the shelf, the author and the remote cover', async ()
   assert.doesNotMatch(html, /class="tabs"/)
   assert.doesNotMatch(html, /Upcoming/)
 
-  // The tab row carries Books next to Discover, and Settings moved to the
+  // The tab row carries Books next to Cinema, and Settings moved to the
   // account menu where it does not take a tab.
   const nav = html.match(/<nav class="nav"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? ''
   assert.match(nav, />Books</)
-  assert.match(nav, />Discover</)
+  assert.match(nav, />Cinema</)
+  assert.doesNotMatch(nav, />Discover</)
   assert.doesNotMatch(nav, />Settings</)
 })
 

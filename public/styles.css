@@ -1258,27 +1258,23 @@ code {
 }
 
 /* The service the household owns carries this card's title: the Plex ribbon's
-   counterpart, on the poster, one click from playing it. */
-.watch-pin {
+   counterpart, in the same top-left corner, one click from playing it. */
+.watch-ribbon {
   position: absolute;
   top: 9px;
-  right: 9px;
-  z-index: 2;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
+  left: 9px;
+  max-width: calc(100% - 18px);
+  padding: 3px 8px;
   border-radius: 999px;
-  border: 1px solid var(--accent);
-  background: rgba(12, 14, 20, 0.82);
-  color: var(--text);
-  font-size: 0.78rem;
-  line-height: 1;
-}
-
-.watch-pin:hover {
-  background: var(--accent);
+  background: rgba(124, 92, 255, 0.94);
   color: #fff;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .service-panel {
@@ -1473,7 +1469,14 @@ code {
   letter-spacing: 0.01em;
 }
 
-.plex-ribbon {
+.media-card .btn-watch {
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+}
+
+.media-card .plex-ribbon,
+.media-card .watch-ribbon {
   padding: 2px 7px;
   font-size: 0.62rem;
 }
@@ -1970,18 +1973,21 @@ code {
   container-type: inline-size;
 }
 
-.books-page .page-head {
+.books-page .page-head,
+.page-head.discover-head {
   flex-direction: column;
   align-items: center;
   gap: 14px;
   text-align: center;
 }
 
-.books-page .page-head h1 {
+.books-page .page-head h1,
+.page-head.discover-head h1 {
   margin: 0;
 }
 
-.books-page .search {
+.books-page .search,
+.page-head.discover-head .search {
   width: min(100%, 560px);
 }
 
