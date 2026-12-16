@@ -77,8 +77,9 @@ npm test           # end-to-end HTTP tests
 
 ## Pulling the published image
 
-Pushing a `v*` tag, or running the **Publish image** workflow by hand, builds and
-pushes `ghcr.io/daprkid/discovarr` to the GitHub Container Registry. The package
+Pushing to `main`, pushing a `v*` tag, or running the **Publish image** workflow
+by hand on `main` builds and pushes `ghcr.io/daprkid/discovarr` to the GitHub
+Container Registry. The package
 is **public**, like this repository, so `docker pull` needs no login — which is
 also what lets an Unraid Community Apps install pull it with no credentials.
 
@@ -86,10 +87,11 @@ also what lets an Unraid Community Apps install pull it with no credentials.
 docker pull ghcr.io/daprkid/discovarr:2.0.0
 ```
 
-Tags are the bare version (`0.3.0`), `latest` for tagged releases and manual
-runs on `main`, and `sha-<commit>`. A manual run on `main` also publishes the
-`main` tag. Every publish ends by pulling the tag it just pushed anonymously, so
-a package that quietly went private fails the build instead of the install.
+Tags are the bare version (`0.3.0`), `latest` for `main` pushes, manual runs on
+`main` and tagged releases, and `sha-<commit>`. Pushes and manual runs on `main`
+also publish the `main` tag. Every publish ends by pulling the tag it just pushed
+anonymously, so a package that quietly went private fails the build instead of
+the install.
 
 ### Updating
 

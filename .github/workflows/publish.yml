@@ -1,13 +1,14 @@
 name: Publish image
 
-# Publishes ghcr.io/<owner>/discovarr. A version tag (v0.3.0 -> 0.3.0, plus
-# latest) or a manual run on main (tagged main, plus latest) builds and pushes
-# the image.
+# Publishes ghcr.io/<owner>/discovarr. A push to main or a manual run on main
+# (tagged main, plus latest), and a version tag (v0.3.0 -> 0.3.0, plus latest),
+# builds and pushes the image.
 #
 # The package is public, like the repository: Unraid Community Apps installs it
 # without credentials, so an anonymous pull has to keep working.
 on:
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
