@@ -2,6 +2,9 @@ services:
   discovarr:
     build:
       context: .
+      args:
+        BUILD_SHA: ${BUILD_SHA:-dev}
+        BUILD_TIME: ${BUILD_TIME:-}
     image: discovarr:local
     container_name: discovarr
     ports:

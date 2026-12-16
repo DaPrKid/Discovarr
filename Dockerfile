@@ -9,6 +9,12 @@ ENV NODE_ENV=production \
     PUID=99 \
     PGID=100
 
+# Filled by the publish workflow so About and /api/v1/health name the build.
+ARG BUILD_SHA=dev
+ARG BUILD_TIME=
+ENV APP_BUILD_SHA=$BUILD_SHA \
+    APP_BUILD_TIME=$BUILD_TIME
+
 WORKDIR /app
 
 # su-exec lets the entrypoint drop privileges after fixing /data ownership.

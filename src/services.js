@@ -929,6 +929,73 @@ export async function serviceLookup(kind, tmdbId) {
   return value
 }
 
+/** True when a Readarr book record already has a file on disk. */
+function bookHasFile(entry) {
+  return (
+    Number(entry?.statistics?.bookFileCount ?? entry?.bookFileCount ?? 0) > 0 ||
+    entry?.hasFile === true
+  )
+}
+
+/**
+ * The service that already holds this title, or null. Movies and series are
+ * checked fresh so a stale cache cannot let a duplicate through. Books in
+ * Readarr or Shelfarr only count when a file is already there: a held book
+ * with no file is monitored by the normal request flow instead.
+ */
+export async function heldInService(media) {
+  if (!media) return null
+
+  if (media.mediaType === MediaType.MOVIE || media.mediaType === MediaType.TV) {
+    const kind = media.mediaType === MediaType.MOVIE ? 'radarr' : 'sonarr'
+    const { enabled, configured } = serviceSummary(kind)
+    if (!enabled || !configured) return null
+    try {
+      const held = await existingEntry(kind, media.tmdbId)
+      return held ? LABELS[kind] : null
+    } catch {
+      return null
+    }
+  }
+
+  if (media.mediaType !== MediaType.BOOK && media.mediaType !== MediaType.AUDIOBOOK) return null
+
+  const title = bareTitle(media.title)
+  const author = String(media.author ?? '').split(',')[0].trim()
+
+  const shelfarr = serviceSummary('shelfarr')
+  if (shelfarr.enabled && shelfarr.configured) {
+    try {
+      const books = await fetchShelfarrLibrary()
+      const wanted = matchKey(title)
+      const writer = matchKey(author)
+      const found = books.some(
+        (book) =>
+          matchKey(bareTitle(book.title)) === wanted &&
+          (!writer || !book.author || matchKey(book.author) === writer)
+      )
+      if (found) return SHELFARR_LABEL
+    } catch {
+      // A lookup that fails leaves the request usable; the *arr check below
+      // still runs, and dispatch reports a real failure later if needed.
+    }
+  }
+
+  if (media.mediaType === MediaType.BOOK) {
+    const readarr = serviceSummary('readarr')
+    if (readarr.enabled && readarr.configured) {
+      try {
+        const held = await libraryBook(title, author)
+        if (held && bookHasFile(held)) return LABELS.readarr
+      } catch {
+        // Same as above: an unreachable Readarr must not block the request.
+      }
+    }
+  }
+
+  return null
+}
+
 /**
  * What Radarr or Sonarr is doing right now: queued, downloading, importing or
  * stuck. Read-only, and capped, because the queue endpoint is unbounded.

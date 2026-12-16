@@ -93,6 +93,20 @@ also publish the `main` tag. Every publish ends by pulling the tag it just pushe
 anonymously, so a package that quietly went private fails the build instead of
 the install.
 
+Each published image carries its short commit hash and build time. Settings →
+About and `/api/v1/health` show them, so an Unraid update can be checked against
+the build that is actually running.
+
+### Making a release
+
+Run the **Release** workflow on `main` with a version bump (`patch`, `minor`,
+`major`) or an exact version such as `2.1.0`, plus an optional short note. It
+runs the tests, updates the version in `src/constants.js`, `package.json`,
+`README.md` and the Unraid template, commits that change, tags it `v<version>`,
+creates a GitHub release with generated notes, and starts the **Publish image**
+workflow for that tag. `npm run version:check` confirms the version files agree
+without changing anything.
+
 ### Updating
 
 The tag is written into the `docker run` command, so a release is a new

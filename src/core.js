@@ -16,7 +16,7 @@ import { notifyLater } from './notifications.js'
 import { pushLater } from './push.js'
 import { backoffDelayMs } from './sync.js'
 import { verifyPassword } from './passwords.js'
-import { dispatchToService, profileAt, resolveProfile, saveServiceProfiles, serviceProfiles } from './services.js'
+import { dispatchToService, heldInService, profileAt, resolveProfile, saveServiceProfiles, serviceProfiles } from './services.js'
 import { tmdbDetails } from './tmdb.js'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -135,9 +135,23 @@ export async function requestMedia({
     throw new HttpError(409, 'This title is already available in the library')
   }
 
-  if (store.findActiveRequest(media.id, user.id)) {
-    throw new HttpError(409, 'You already have an active request for this title')
+  const openRequest = store
+    .listRequestsForMedia(media.id)
+    .find((candidate) => ACTIVE_REQUEST_STATUSES.includes(candidate.status))
+  if (openRequest) {
+    throw new HttpError(
+      409,
+      openRequest.userId === user.id
+        ? 'You already have an active request for this title'
+        : 'This title already has an active request'
+    )
   }
+
+  // A title another service already holds needs no second request. This also
+  // closes the gap where the detail page checked Radarr/Sonarr but a card click
+  // or API call skipped the same check.
+  const held = await heldInService(media)
+  if (held) throw new HttpError(409, `This title is already in ${held}`)
 
   let seasons = null
 

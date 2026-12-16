@@ -1,6 +1,7 @@
 import { noteCacheHit, noteCacheMiss, registerCache } from './caches.js'
 import { config } from './config.js'
-import { getSetting } from './db.js'
+import { MediaType } from './constants.js'
+import { getSetting, listMedia } from './db.js'
 import { providerOptions, streamingProviders, watchRegion } from './tmdb.js'
 
 /**
@@ -113,6 +114,9 @@ export async function myServices() {
 }
 
 const offersCache = new Map()
+// One lookup per title at a time: a grid, a title page and the warmup job can
+// ask for the same title without sending the same request twice.
+const inFlight = new Map()
 
 registerCache('play-links', 'Play links (JustWatch)', {
   clear: () => offersCache.clear(),
@@ -198,32 +202,45 @@ async function fetchOffers(tmdbId, title) {
   return offers
 }
 
-async function titleOffers(tmdbId, title) {
+async function titleOffers(tmdbId, title, { retryFailed = false } = {}) {
   const key = `${watchRegion()}:${tmdbId}`
   const cached = offersCache.get(key)
-  if (cached && Date.now() - cached.at < (cached.failed ? ERROR_TTL_MS : OFFER_TTL_MS)) {
+  const age = cached ? Date.now() - cached.at : Infinity
+  const fresh = cached && age < (cached.failed ? ERROR_TTL_MS : OFFER_TTL_MS)
+  if (fresh && !(retryFailed && cached.failed)) {
     noteCacheHit('play-links')
     return cached.offers
   }
 
-  noteCacheMiss('play-links')
-  let offers = null
-  let failure = null
+  if (inFlight.has(key)) return inFlight.get(key)
+
+  const pending = (async () => {
+    noteCacheMiss('play-links')
+    let offers = null
+    let failure = null
+    try {
+      offers = await fetchOffers(Number(tmdbId), title)
+    } catch (error) {
+      offers = null
+      failure =
+        error?.name === 'TimeoutError' || error?.name === 'AbortError'
+          ? `no answer within ${TIMEOUT_MS} ms`
+          : String(error?.message ?? error)
+    }
+
+    lastLookup = { at: new Date().toISOString(), ok: !failure, detail: failure }
+
+    const entry = offers ? { at: Date.now(), offers, failed: false } : { at: Date.now(), offers: [], failed: true }
+    remember(key, entry)
+    return entry.offers
+  })()
+
+  inFlight.set(key, pending)
   try {
-    offers = await fetchOffers(tmdbId, title)
-  } catch (error) {
-    offers = null
-    failure =
-      error?.name === 'TimeoutError' || error?.name === 'AbortError'
-        ? `no answer within ${TIMEOUT_MS} ms`
-        : String(error?.message ?? error)
+    return await pending
+  } finally {
+    inFlight.delete(key)
   }
-
-  lastLookup = { at: new Date().toISOString(), ok: !failure, detail: failure }
-
-  const entry = offers ? { at: Date.now(), offers, failed: false } : { at: Date.now(), offers: [], failed: true }
-  remember(key, entry)
-  return entry.offers
 }
 
 /**
@@ -231,11 +248,11 @@ async function titleOffers(tmdbId, title) {
  * when no services are ticked, so an install that has not asked for this pays
  * nothing for it.
  */
-export async function serviceLinks({ tmdbId, title }) {
+export async function serviceLinks({ tmdbId, title, retryFailed = false }) {
   const services = await myServices()
   if (!services.length) return []
 
-  const offers = await titleOffers(Number(tmdbId), title)
+  const offers = await titleOffers(Number(tmdbId), title, { retryFailed })
   if (!offers.length) return []
 
   const links = []
@@ -288,4 +305,45 @@ export async function cardLinks(items, { budgetMs = CARD_BUDGET_MS, concurrency 
 
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()))
   return result
+}
+
+/**
+ * Background job: fetch play links for recent titles that are missing or whose
+ * last answer failed, so the next browse page already has them cached. Only a
+ * small batch runs at once so a large library does not hammer JustWatch.
+ */
+export async function warmWatchLinks({ limit = 24, concurrency = 3 } = {}) {
+  const services = await myServices()
+  if (!services.length) return { ok: true, detail: 'No streaming services are ticked' }
+
+  const titles = listMedia({})
+    .filter((item) => (item.mediaType === MediaType.MOVIE || item.mediaType === MediaType.TV) && item.tmdbId)
+    .slice(0, Math.max(1, Number(limit) || 24))
+
+  let checked = 0
+  const queue = [...titles]
+  const worker = async () => {
+    while (queue.length) {
+      const item = queue.shift()
+      const key = `${watchRegion()}:${item.tmdbId}`
+      const cached = offersCache.get(key)
+      if (cached && !cached.failed && Date.now() - cached.at < OFFER_TTL_MS) continue
+      try {
+        await serviceLinks({ tmdbId: item.tmdbId, title: item.title, retryFailed: true })
+      } catch {
+        // titleOffers records the failure in the cache; keep the batch moving.
+      }
+      checked += 1
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()))
+  const entries = [...offersCache.values()]
+  const failed = entries.filter((entry) => entry.failed).length
+  const cached = entries.filter((entry) => !entry.failed && entry.offers.length > 0).length
+
+  return {
+    ok: failed === 0,
+    detail: `Checked ${checked} title(s), ${cached} with play links${failed ? `, ${failed} unanswered` : ''}`,
+  }
 }

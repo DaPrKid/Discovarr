@@ -121,6 +121,178 @@ const VOLUMES = [
   },
 ]
 
+const WILD_ROBOT = [
+  {
+    id: 'volume-wild-robot-collector',
+    volumeInfo: {
+      title: "The Wild Robot: Collector's Edition",
+      authors: ['Peter Brown'],
+      description: 'A collector printing of the first Wild Robot book.',
+      publishedDate: '2026-01-15',
+      categories: ['Juvenile Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/wild-collector.jpg' },
+      pageCount: 40,
+      publisher: 'Bonnier Books',
+    },
+  },
+  {
+    id: 'volume-wild-robot-deluxe',
+    volumeInfo: {
+      title: 'The Wild Robot: A Deluxe Special Edition',
+      authors: ['Peter Brown'],
+      description: 'A special edition with a foil cover and sprayed edges.',
+      publishedDate: '2026-02-17',
+      categories: ['Juvenile Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/wild-deluxe.jpg' },
+      pageCount: 48,
+      publisher: 'Bonnier Books',
+    },
+  },
+  {
+    id: 'volume-wild-robot-boxed',
+    volumeInfo: {
+      title: 'The Wild Robot Paperback Boxed Set',
+      authors: ['Peter Brown'],
+      description: 'Three Wild Robot books in one boxed set.',
+      publishedDate: '2025-06-01',
+      categories: ['Juvenile Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/wild-boxed.jpg' },
+      pageCount: 96,
+      publisher: 'Bonnier Books',
+    },
+  },
+  {
+    id: 'volume-wild-robot-island-1',
+    volumeInfo: {
+      title: 'The Wild Robot on the Island',
+      authors: ['Peter Brown'],
+      description: 'The island story.',
+      publishedDate: '2025-09-01',
+      categories: ['Juvenile Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/wild-island.jpg' },
+      pageCount: 32,
+      publisher: 'Little, Brown',
+    },
+  },
+  {
+    id: 'volume-wild-robot-island-2',
+    volumeInfo: {
+      title: 'The Wild Robot on the Island',
+      authors: ['Peter Brown'],
+      description: 'The island story, another catalogue listing.',
+      publishedDate: '2025-09-01',
+      categories: ['Juvenile Fiction'],
+      pageCount: 32,
+      publisher: 'Little, Brown',
+    },
+  },
+  {
+    id: 'volume-wild-robot-protects-1',
+    volumeInfo: {
+      title: 'The Wild Robot Protects',
+      authors: ['Peter Brown'],
+      description: 'The robot protects the island.',
+      publishedDate: '2025-01-01',
+      categories: ['Juvenile Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/wild-protects.jpg' },
+      pageCount: 36,
+      publisher: 'Little, Brown',
+    },
+  },
+  {
+    id: 'volume-wild-robot-protects-2',
+    volumeInfo: {
+      title: 'The Wild Robot Protects',
+      authors: ['Peter Brown', 'Kathleen McInerney'],
+      description: 'The robot protects the island, another listing.',
+      publishedDate: '2025-01-01',
+      categories: ['Juvenile Fiction'],
+      pageCount: 36,
+      publisher: 'Little, Brown',
+    },
+  },
+  {
+    id: 'volume-wild-robot-field-guide',
+    volumeInfo: {
+      title: 'The Wild Robot Field Guide',
+      authors: ['Peter Brown'],
+      description: 'A guide to the Wild Robot world.',
+      publishedDate: '2024-09-03',
+      categories: ['Juvenile Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/wild-guide.jpg' },
+      pageCount: 64,
+      publisher: 'Little, Brown',
+    },
+  },
+  {
+    id: 'volume-wild-robot-promo',
+    volumeInfo: {
+      title: 'The Wild Robot: Soon to Be a Major DreamWorks Animation!',
+      authors: ['Peter Brown'],
+      description: 'The first Wild Robot book with a film cover.',
+      publishedDate: '2024-08-01',
+      categories: ['Juvenile Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/wild-promo.jpg' },
+      pageCount: 32,
+      publisher: 'Little, Brown',
+    },
+  },
+  {
+    id: 'volume-wild-robot-bilingual',
+    volumeInfo: {
+      title: 'Robot Salvaje (Edición de la Película) / The Wild Robot (Movie Tie-In)',
+      authors: ['Peter Brown'],
+      description: 'Spanish and English movie tie-in edition.',
+      publishedDate: '2024-09-17',
+      categories: ['Juvenile Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/wild-bilingual.jpg' },
+      pageCount: 32,
+      publisher: 'Little, Brown',
+    },
+  },
+  {
+    id: 'volume-wild-robot-bundle',
+    volumeInfo: {
+      title: 'Wild Robot (3 Book Series)',
+      authors: ['Peter Brown'],
+      description: 'A three-book Wild Robot set.',
+      publishedDate: '2024-11-01',
+      categories: ['Juvenile Fiction'],
+      pageCount: 96,
+      publisher: 'Little, Brown',
+    },
+  },
+]
+
+const TESTING_DELUXE = [
+  {
+    id: 'volume-testing-deluxe-main',
+    volumeInfo: {
+      title: 'The Testing Saga (The Testing Saga, #1)',
+      authors: ['Test Author'],
+      description: 'First volume.',
+      publishedDate: '2001-01-01',
+      categories: ['Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/testing-1.jpg' },
+      pageCount: 300,
+      publisher: 'Test Press',
+    },
+  },
+  {
+    id: 'volume-testing-deluxe-edition',
+    volumeInfo: {
+      title: 'The Testing Saga #1: Deluxe Edition',
+      authors: ['Test Author'],
+      description: 'A deluxe printing of the first volume.',
+      publishedDate: '2026-03-01',
+      categories: ['Fiction'],
+      imageLinks: { thumbnail: 'http://books.example/testing-1-deluxe.jpg' },
+      pageCount: 360,
+      publisher: 'Test Press',
+    },
+  },
+]
+
 const AUDIOBOOKS = [
   {
     collectionId: 1565808256,
@@ -206,9 +378,15 @@ before(async () => {
       catalog.lastQuery = query
       const all = query.includes('dune')
         ? VOLUMES.filter((volume) => volume.volumeInfo.title.includes('Dune'))
-        : query.includes('saga')
-          ? SAGA
-          : VOLUMES
+                  : query.includes('saga')
+            ? SAGA
+            : query.includes('testing')
+              ? TESTING_DELUXE
+              : query.includes('wild deluxe')
+                ? WILD_ROBOT.filter((volume) => volume.id === 'volume-wild-robot-deluxe')
+                : query.includes('wild robot')
+                  ? WILD_ROBOT
+                  : VOLUMES
       const start = Math.max(0, Number(url.searchParams.get('startIndex')) || 0)
       const max = Math.min(40, Math.max(1, Number(url.searchParams.get('maxResults')) || 40))
       return json(200, { totalItems: all.length, items: all.slice(start, start + max) })
@@ -439,6 +617,14 @@ test('a catalogue card files a request like any other title', async () => {
   assert.match(searched, /badge-pending">Requested/)
   assert.doesNotMatch(searched, new RegExp(`action="/media/${dune.id}/request"`))
 
+  // Requested keeps the book with its request and a visible ribbon; the
+  // unrequested same-author book stays out of the section.
+  const requestedSection = await (await get('/books?section=requested')).text()
+  assert.match(requestedSection, /<h1>Requested books<\/h1>/)
+  assert.match(requestedSection, /class="request-ribbon" title="Requested">Requested/)
+  assert.match(requestedSection, /class="media-title" href="\/media\/\d+">Dune<\/a>/)
+  assert.doesNotMatch(requestedSection, /class="media-title" href="\/media\/\d+">Dune Messiah<\/a>/)
+
   // The Recommendations section follows the author of that request.
   const suggestions = await (await get('/books?section=recommendations')).text()
   assert.match(suggestions, /Book recommendations/)
@@ -491,7 +677,8 @@ test('a bad key shows a readable error instead of a broken shelf', async () => {
   const html = await (await get('/books?q=Horror')).text()
   assert.match(html, /Google Books: API key not valid/)
   assert.match(html, /<h1>Books<\/h1>/)
-  assert.match(html, /No book matches these filters/)
+  assert.match(html, /Online book search failed\. Showing books already on your local shelf/)
+  assert.match(html, /No local book matches these filters\. Online search could not add more results\./)
 
   // Restore the key for any later test.
   await postForm('/settings', {
@@ -535,9 +722,83 @@ test('a series without volume numbers names the run and lists every book', async
   assert.match(reprintDetail, /The Miserable Mill/)
   assert.doesNotMatch(reprintDetail, /The Reptile Room/)
   // A limited printing of this book sits at the bottom of the page instead.
-  assert.match(detail, /Other editions of this book/)
+  assert.match(detail, /Editions of this book/)
   assert.match(detail, /class="book-editions panel"[\s\S]*The Bad Beginning Rare Edition/)
   assert.doesNotMatch(detail, /Editions &amp; collections/)
+})
+
+test('book editions fold into one card and open onto their own details', async () => {
+  const html = await (await get('/books?q=wild%20robot')).text()
+  const titles = [...html.matchAll(/class="media-title"[^>]*>([^<]+)</g)].map((match) => match[1])
+
+  // The Wild Robot edition group, the two island rows, the two protects rows
+  // and the field guide become four cards: one per work with clean base names.
+  assert.equal(titles.length, 4)
+  assert.deepEqual(
+    titles.sort(),
+    ['The Wild Robot', 'The Wild Robot Field Guide', 'The Wild Robot Protects', 'The Wild Robot on the Island'].sort()
+  )
+  assert.equal((html.match(/>The Wild Robot on the Island<\/a>/g) ?? []).length, 1)
+  assert.equal((html.match(/>The Wild Robot Protects<\/a>/g) ?? []).length, 1)
+  assert.doesNotMatch(html, /class="media-title"[^>]*>The Wild Robot: A Deluxe Special Edition</)
+  assert.doesNotMatch(html, /class="media-title"[^>]*>The Wild Robot Paperback Boxed Set</)
+
+  // A search with only one edition row still shows the clean book name.
+  const single = await (await get('/books?q=wild%20deluxe')).text()
+  const singleTitles = [...single.matchAll(/class="media-title"[^>]*>([^<]+)</g)].map((match) => match[1])
+  assert.deepEqual(singleTitles, ['The Wild Robot'])
+
+  // A numbered volume and its unnumbered deluxe edition stay one card with
+  // the volume number kept in the clean title.
+  const numbered = await (await get('/books?q=testing')).text()
+  const numberedTitles = [...numbered.matchAll(/class="media-title"[^>]*>([^<]+)</g)].map(
+    (match) => match[1]
+  )
+  // Volume 2 was already on the shelf from the earlier browse, so it stays a
+  // separate card and only the edition group folds into the clean title.
+  assert.deepEqual(
+    numberedTitles.sort(),
+    ['The Testing Saga #1', 'The Testing Saga (The Testing Saga, #2)'].sort()
+  )
+  const numberedBooks = await (await get('/api/v1/media?type=book&limit=100')).json()
+  const numberedDeluxe = numberedBooks.results.find(
+    (item) => item.title === 'The Testing Saga #1: Deluxe Edition'
+  )
+  const numberedDetail = await (await get(`/media/${numberedDeluxe.id}`)).text()
+  assert.match(numberedDetail, /What is different:/)
+  assert.match(numberedDetail, /The Testing Saga #1: Deluxe Edition/)
+  assert.match(numberedDetail, /The Testing Saga \(The Testing Saga, #1\)/)
+
+  const books = await (await get('/api/v1/media?type=book&limit=100')).json()
+  const deluxe = books.results.find((item) => item.title === 'The Wild Robot: A Deluxe Special Edition')
+  assert.ok(deluxe, 'the deluxe edition should be on the shelf')
+
+  const detail = await (await get(`/media/${deluxe.id}`)).text()
+  // The edition page shows that edition's own title and description.
+  assert.match(detail, /<h1>The Wild Robot: A Deluxe Special Edition<\/h1>/)
+  assert.match(detail, /A special edition with a foil cover and sprayed edges\./)
+  // It says how it differs from the main edition and links back to it.
+  assert.match(detail, /What is different:/)
+  assert.match(detail, /A Deluxe Special Edition/)
+  assert.match(detail, /published in 2026 instead of 2024/)
+  assert.match(detail, /48 pages instead of 32/)
+  assert.match(detail, /a different description/)
+  assert.match(detail, /a different cover/)
+  assert.match(detail, /href="\/media\/\d+">The Wild Robot: Soon to Be a Major DreamWorks Animation!<\/a>/)
+  // The bottom section lists the distinct editions together, one row each.
+  const editions = detail.slice(detail.indexOf('class="book-editions panel"'))
+  assert.match(editions, /Editions of this book/)
+  assert.match(editions, /The Wild Robot: Collector(?:&#39;|')s Edition/)
+  assert.match(editions, /The Wild Robot Paperback Boxed Set/)
+  assert.match(editions, /Wild Robot \(3 Book Series\)/)
+  assert.match(editions, /Main edition/)
+  assert.match(editions, /This edition/)
+  assert.doesNotMatch(editions, /The Wild Robot on the Island/)
+
+  // The author page also has one card per work.
+  const author = await (await get('/books/author?name=Peter%20Brown')).text()
+  const authorTitles = [...author.matchAll(/class="media-title"[^>]*>([^<]+)</g)]
+  assert.equal(authorTitles.length, 4)
 })
 
 test('a series page lists every volume and requests one or all', async () => {
@@ -574,6 +835,25 @@ test('a series page lists every volume and requests one or all', async () => {
   // The series row now reads as requested, so the tick is locked.
   assert.match(after, /· Requested/)
   assert.match(after, /disabled data-series-book/)
+})
+
+test('a book search without a key still finds local books and says online search is off', async () => {
+  await postForm('/settings', {
+    settingsSection: 'general',
+    settingsTab: 'general',
+    googleBooksApiKey: '',
+  })
+  try {
+    const html = await (await get('/books?q=Dune')).text()
+    assert.match(html, /Online book search is off\. Showing books already on your local shelf/)
+    assert.match(html, /class="media-title" href="\/media\/\d+">Dune<\/a>/)
+  } finally {
+    await postForm('/settings', {
+      settingsSection: 'general',
+      settingsTab: 'general',
+      googleBooksApiKey: GOOGLE_KEY,
+    })
+  }
 })
 
 test('a page view does not overwrite a catalogue row linked to a library', async () => {

@@ -381,6 +381,12 @@ h2 {
   color: #ffb3bf;
 }
 
+.alert-warn {
+  background: rgba(255, 200, 87, 0.1);
+  border-color: rgba(255, 200, 87, 0.35);
+  color: #ffe0a3;
+}
+
 .empty {
   padding: 40px 0;
   text-align: center;
@@ -1259,7 +1265,8 @@ code {
 
 /* The service the household owns carries this card's title: the Plex ribbon's
    counterpart, in the same top-left corner, one click from playing it. */
-.watch-ribbon {
+.watch-ribbon,
+.request-ribbon {
   position: absolute;
   top: 9px;
   left: 9px;
@@ -1456,35 +1463,71 @@ code {
   gap: 6px;
 }
 
+/* Keep the status badge or Request button and its Play button on one line in
+   the narrowest card; more streaming services can still wrap below. */
+.media-card .media-actions {
+  gap: 4px;
+}
+
 .media-card .media-actions .btn {
-  padding: 5px 10px;
-  font-size: 0.76rem;
+  padding: 4px 7px;
+  font-size: 0.7rem;
   border-radius: 8px;
 }
 
+.media-card .media-actions .badge {
+  padding: 2px 6px;
+  font-size: 0.66rem;
+}
+
 .media-card .btn-plex {
-  padding: 5px 10px;
+  padding: 4px 8px;
   border-radius: 999px;
-  font-size: 0.74rem;
+  font-size: 0.7rem;
   letter-spacing: 0.01em;
 }
 
 .media-card .btn-watch {
-  padding: 5px 10px;
+  padding: 4px 8px;
   border-radius: 999px;
-  font-size: 0.74rem;
+  font-size: 0.7rem;
 }
 
 .media-card .plex-ribbon,
-.media-card .watch-ribbon {
+.media-card .watch-ribbon,
+.media-card .request-ribbon {
   padding: 2px 7px;
   font-size: 0.62rem;
+}
+
+.request-ribbon {
+  background: rgba(255, 200, 87, 0.95);
+  color: #1b1608;
 }
 
 /* --- live search suggestions -------------------------------------------- */
 
 .search {
   position: relative;
+}
+
+.search-cancel {
+  padding: 7px 10px;
+}
+
+.search-state {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.search-state[hidden],
+.search-cancel[hidden] {
+  display: none;
 }
 
 .search-suggest {
@@ -2173,6 +2216,25 @@ a.cast:hover strong {
 .book-editions {
   display: grid;
   gap: 12px;
+}
+
+.edition-summary {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+.edition-summary p {
+  margin: 0;
+}
+
+.edition-diff {
+  display: block;
+  margin-top: 2px;
+}
+
+.collection-part.is-current .collection-text strong {
+  color: var(--text);
 }
 
 .edition-list {

@@ -57,7 +57,10 @@ jobs:
           SHORT_SHA="${GITHUB_SHA:0:7}"
           img_args=(-t "$IMAGE:$VERSION" -t "$IMAGE:sha-$SHORT_SHA")
           if [ -n "$EXTRA_TAG" ]; then img_args+=(-t "$IMAGE:$EXTRA_TAG"); fi
-          docker build "${img_args[@]}" .
+          docker build \
+            --build-arg "BUILD_SHA=$SHORT_SHA" \
+            --build-arg "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            "${img_args[@]}" .
           docker push "$IMAGE:$VERSION"
           docker push "$IMAGE:sha-$SHORT_SHA"
           if [ -n "$EXTRA_TAG" ]; then docker push "$IMAGE:$EXTRA_TAG"; fi

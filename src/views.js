@@ -1210,25 +1210,52 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
         forms.forEach(function (form) {
           var input = form.querySelector('input[type=search]')
           if (!input) return
+          var status = form.querySelector('[data-search-status]')
+          var cancel = form.querySelector('[data-search-cancel]')
           var timer = null
           var initial = input.value.trim()
 
           function stop() {
             clearTimeout(timer)
             timer = null
+            if (cancel) cancel.hidden = true
+          }
+
+          function paint(text, waiting) {
+            if (status) {
+              status.hidden = !text
+              status.textContent = text || ''
+            }
+            if (cancel) cancel.hidden = !waiting
+          }
+
+          if (cancel) {
+            cancel.addEventListener('click', function () {
+              stop()
+              paint('', false)
+              input.focus()
+            })
           }
 
           input.addEventListener('input', function () {
             stop()
             var value = input.value.trim()
-            if (value.length < 2 || value === initial) return
+            if (value.length < 2 || value === initial) {
+              paint('', false)
+              return
+            }
+            paint('Searching soon…', true)
             timer = setTimeout(function () {
               if (input.value.trim() === initial) return
+              paint('Searching…', false)
               if (form.requestSubmit) form.requestSubmit()
               else form.submit()
             }, 3000)
           })
-          form.addEventListener('submit', stop)
+          form.addEventListener('submit', function () {
+            stop()
+            if (input.value.trim().length >= 2) paint('Searching…', false)
+          })
         })
       })()
 
@@ -1698,8 +1725,20 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
   const href = entry ? `/media/${entry.id}` : `/title/${mediaType}/${item.tmdbId}`
   const title = escapeHtml(view.title ?? item.title)
   // Plex takes the badge and play action when a title is on Plex and on a
-  // streaming service at the same time.
-  const stream = plex ? null : watch
+  // streaming service at the same time. A card can carry more than one owned
+  // service; each gets a button so none of them is hidden.
+  const streams = plex ? [] : Array.isArray(watch) ? watch.filter(Boolean) : watch ? [watch] : []
+  const stream = streams[0] ?? null
+  const bookQueued =
+    !plex &&
+    streams.length === 0 &&
+    entry &&
+    (mediaType === MediaType.BOOK || mediaType === MediaType.AUDIOBOOK) &&
+    (entry.activeRequests > 0 ||
+      entry.myActiveRequests > 0 ||
+      entry.status === MediaStatus.PENDING ||
+      entry.status === MediaStatus.PROCESSING ||
+      entry.status === MediaStatus.PARTIALLY_AVAILABLE)
   // Hover previews look a title up on TMDB; a book id is a Readarr id and
   // would ask for a film with the same number, so books get no preview.
   const preview =
@@ -1714,15 +1753,29 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
           posterPath: view.posterPath ?? item.posterPath ?? null,
         })
 
+  const cardTitle = view.title ?? item.title ?? ''
+  const watchButtons = streams
+    .map(
+      (service) =>
+        `<a class="btn btn-sm btn-watch" href="${escapeHtml(service.url)}" target="_blank" rel="noreferrer noopener" title="Play ${escapeHtml(
+          cardTitle
+        )} on ${escapeHtml(service.name)}" aria-label="Play ${escapeHtml(cardTitle)} on ${escapeHtml(
+          service.name
+        )}">${streams.length > 1 ? `▶ ${escapeHtml(service.name)}` : '▶ Play'}</a>`
+    )
+    .join('')
+
   return `<article class="media-card">
     <a href="${href}" class="poster-link"${preview}>${poster(view)}${
       plex
         ? '<span class="plex-ribbon" title="Available on Plex">Plex</span>'
         : stream
           ? `<span class="watch-ribbon" title="Available on ${escapeHtml(
-              stream.name
-            )}">▶ ${escapeHtml(stream.name)}</span>`
-          : ''
+              streams.map((service) => service.name).join(', ')
+            )}">▶ ${escapeHtml(streams.map((service) => service.name).join(' · '))}</span>`
+          : bookQueued
+            ? '<span class="request-ribbon" title="Requested">Requested</span>'
+            : ''
     }</a>
     <div class="media-body">
       <a class="media-title" href="${href}"${preview}>${title}</a>
@@ -1730,15 +1783,7 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
       <div class="media-actions">${requestAction(item, entry, returnTo, plex)}${
         plex
           ? `<a class="btn btn-sm btn-plex" href="${escapeHtml(plex.playUrl)}" target="_blank" rel="noreferrer noopener" title="Play ${title} on Plex" aria-label="Play ${title} on Plex">▶ Play</a>`
-          : stream
-            ? `<a class="btn btn-sm btn-watch" href="${escapeHtml(
-                stream.url
-              )}" target="_blank" rel="noreferrer noopener" title="Play ${escapeHtml(
-                view.title ?? item.title ?? ''
-              )} on ${escapeHtml(stream.name)}" aria-label="Play ${escapeHtml(
-                view.title ?? item.title ?? ''
-              )} on ${escapeHtml(stream.name)}">▶ Play</a>`
-            : ''
+          : watchButtons
       }</div>
     </div>
   </article>`

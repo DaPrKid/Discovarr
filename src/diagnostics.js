@@ -32,6 +32,7 @@ export function diagnosticsSnapshot() {
 
   return {
     version: APP_VERSION,
+    build: config.build,
     node: process.version,
     platform: `${process.platform} ${process.arch}`,
     uptimeSeconds: Math.round(process.uptime()),

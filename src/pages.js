@@ -752,7 +752,7 @@ function mediaGrid(items, { returnTo = '/', plex = {}, badges = new Map() } = {}
         returnTo,
         local,
         plex: plexFor(plex, item.mediaType, item.tmdbId),
-        watch: badges.get(cardKey(item.mediaType, item.tmdbId))?.[0] ?? null,
+        watch: badges.get(cardKey(item.mediaType, item.tmdbId)) ?? null,
       })
     })
     .join('')}</div>`
@@ -1064,7 +1064,7 @@ function discoverBody({
               returnTo: '/',
               local,
               plex: plexFor(plex, item.mediaType, item.tmdbId),
-              watch: badges.get(cardKey(item.mediaType, item.tmdbId))?.[0] ?? null,
+              watch: badges.get(cardKey(item.mediaType, item.tmdbId)) ?? null,
             })
           )
           .join('')}</div>`
@@ -1095,6 +1095,8 @@ function discoverBody({
         ${type !== 'all' ? `<input type="hidden" name="type" value="${escapeHtml(type)}" />` : ''}
         <input type="search" name="q" value="${escapeHtml(query)}" placeholder="Search titles" aria-label="Search titles" />
         <button class="btn btn-ghost" type="submit">Search</button>
+        <button class="btn btn-ghost search-cancel" type="button" data-search-cancel hidden>Cancel</button>
+        <span class="search-state" role="status" aria-live="polite" data-search-status hidden></span>
       </form>
     </div>
     ${alert({ error })}
@@ -1132,7 +1134,7 @@ function bookFilters(url) {
     q: String(params.get('q') ?? '').trim(),
     type: pick('type', BOOK_FORMATS, 'all'),
     // Discover mixes the two formats; Recommendations follows the requests.
-    section: pick('section', ['discover', 'recommendations'], 'discover'),
+    section: pick('section', ['discover', 'recommendations', 'requested'], 'discover'),
     author: String(params.get('author') ?? '').trim(),
     genre: String(params.get('genre') ?? '').trim(),
     from: year('from'),
@@ -1243,18 +1245,6 @@ function mergeBookShelf(items) {
   // merge. Carry that request and any advanced status onto the kept row so the
   // shelf card still reads as Requested (or Available) instead of offering a
   // second request.
-  const statusOrder = [
-    MediaStatus.UNKNOWN,
-    MediaStatus.PENDING,
-    MediaStatus.PROCESSING,
-    MediaStatus.PARTIALLY_AVAILABLE,
-    MediaStatus.AVAILABLE,
-  ]
-  const mergeStatus = (left, right) => {
-    const leftRank = statusOrder.indexOf(left)
-    const rightRank = statusOrder.indexOf(right)
-    return rightRank > leftRank ? right : left
-  }
   const patches = new Map()
   const dropped = new Set()
   for (const item of items) {
@@ -1272,7 +1262,7 @@ function mergeBookShelf(items) {
       activeRequests: copy.activeRequests ?? 0,
       myActiveRequests: copy.myActiveRequests ?? 0,
     }
-    current.status = mergeStatus(current.status, item.status)
+    current.status = mergeBookStatus(current.status, item.status)
     current.activeRequests += item.activeRequests ?? 0
     current.myActiveRequests += item.myActiveRequests ?? 0
     patches.set(copy, current)
@@ -1320,7 +1310,7 @@ function bookSeriesInfo(media) {
     const match = title.match(pattern)
     if (!match) continue
     const name = cleanSeriesName(match[1])
-    if (!name) continue
+    if (!name || /^\d+\s*-?\s*books?\s+series$/i.test(name)) continue
     const number = numbered ? Number(match[2]) : null
     return { name, number: Number.isInteger(number) && number > 0 ? number : null }
   }
@@ -1337,7 +1327,7 @@ function authorHref(name) {
   return `/books/author?name=${encodeURIComponent(String(name ?? '').split(',')[0].trim())}`
 }
 
-/** The other shelf rows by this author, the same series first. */
+/** The other works by this author, one card per work, the same series first. */
 function bookSiblings(items, media, seriesName) {
   const names = new Set(
     String(media.author ?? '')
@@ -1350,14 +1340,16 @@ function bookSiblings(items, media, seriesName) {
   const sameAuthor = items.filter(
     (item) =>
       item.id !== media.id &&
+      !sameBookWork(item, media) &&
       String(item.author ?? '')
         .split(',')
         .some((name) => names.has(name.trim().toLowerCase()))
   )
-  if (!seriesName) return sameAuthor
+  const unique = groupBookEditions(sameAuthor)
+  if (!seriesName) return unique
 
-  const series = sameAuthor.filter((item) => bookSeriesName(item) === seriesName)
-  return [...series, ...sameAuthor.filter((item) => !series.includes(item))]
+  const series = unique.filter((item) => bookSeriesName(item) === seriesName)
+  return [...series, ...unique.filter((item) => !series.includes(item))]
 }
 
 /** A title without its series bracket, subtitle or volume number, for matching. */
@@ -1371,24 +1363,325 @@ function bookTitleKey(title) {
     .trim()
 }
 
+const BOOK_EDITION_HINT =
+  /\b(?:rare|special|deluxe|collector'?s?|anniversary|illustrated|tie[-\s]?in|edition|editions|boxed|box set|omnibus|complete|collection|bundle|unabridged|abridged|reissue|reprint|revised|updated|edici[oó]n|pel[ií]cula|large print|movie|film)\b/i
+
+const BOOK_PROMO_HINT =
+  /\b(?:dreamworks|soon to be|major\s+(?:motion\s+)?(?:picture|film|movie|animation)|now a major)\b/i
+
+const BOOK_EDITION_PHRASE =
+  /\b(?:(?:paperback|hardcover|kindle|ebook|audio|audiobook)\s+)?(?:boxed\s+set|box\s+set|rare(?:\s+[\w-]+){0,3}\s+edition|collector'?s?\s+edition|special\s+edition|deluxe(?:\s+[\w-]+){0,5}\s+edition|anniversary(?:\s+[\w-]+){0,4}\s+edition|illustrated(?:\s+[\w-]+){0,3}\s+edition|tie[-\s]?in|omnibus|reissue|reprint)\b.*$/i
+
+const BOOK_EDITION_START =
+  /^(?:(?:a|an|the)\s+)?(?:deluxe|special|collector'?s?|rare|illustrated|anniversary|limited|paperback|hardcover|kindle|ebook|audio|audiobook|movie|film|tie[-\s]?in|complete|boxed|box set|edition|edici[oó]n)\b/i
+
+/** The clean book name, keeping its normal capital letters and leading "The". */
+function bookBaseTitle(book) {
+  let title = String(book?.title ?? '').replace(/\s+/g, ' ').trim()
+  if (title.includes(' / ')) {
+    const parts = title.split(' / ').map((part) => part.trim()).filter(Boolean)
+    const last = parts[parts.length - 1]
+    // A bilingual listing puts the main title after the slash with a tie-in note.
+    if (last && (BOOK_EDITION_HINT.test(last) || BOOK_PROMO_HINT.test(last))) title = last
+  }
+
+  let plain = title.replace(/\([^()]*\)/g, ' ').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim()
+  // "A Series of Unfortunate Events #1: The Bad Beginning" keeps the volume
+  // title after the colon, not the series prefix. An edition note after the
+  // number ("The Testing Saga #1: Deluxe Edition") stays as a suffix to strip.
+  const volume = plain.match(/^([^:]+?#\s*\d+)\s*:\s*(.+)$/)
+  if (volume) plain = BOOK_EDITION_START.test(volume[2].trim()) ? volume[1].trim() : volume[2].trim()
+
+  const sep = plain.match(/^(.+?)\s*[:–—-]\s*(.+)$/)
+  if (sep && (BOOK_EDITION_HINT.test(sep[2]) || BOOK_PROMO_HINT.test(sep[2]))) plain = sep[1].trim()
+  plain = plain.replace(BOOK_EDITION_PHRASE, '').replace(/[\s:–—-]+$/, '').trim()
+  return plain || title
+}
+
+/** The title key for matching, without a leading article or edition wording. */
+function bookWorkTitle(book) {
+  const key = bookBaseTitle(book)
+    .replace(/\s*#\s*\d+\s*$/, '')
+    .replace(/^(?:the|a|an)\s+/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+  return key || bookTitleKey(book?.title).replace(/^(?:the|a|an)\s+/i, '')
+}
+
+function bookAuthorKey(book) {
+  return String(book?.author ?? '')
+    .split(',')[0]
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+function bookSeriesKey(value) {
+  return String(value ?? '')
+    .replace(/^(?:the|a|an)\s+/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+/** Same work regardless of edition wording. */
+function bookWorkBase(book) {
+  return `${book?.mediaType ?? 'book'}:${bookAuthorKey(book)}:${bookWorkTitle(book)}`
+}
+
+/** The volume number only when the whole title is the series name ("Testing Saga #2"). */
+function bookVolumeNumber(book) {
+  const info = bookSeriesInfo(book)
+  const seriesKey = bookSeriesKey(info.name)
+  if (!info.number || !seriesKey || seriesKey !== bookWorkTitle(book)) return null
+  return info.number
+}
+
+/** True for two rows of the same work; explicit different volumes stay apart. */
+function sameBookWork(left, right) {
+  if (bookWorkBase(left) !== bookWorkBase(right)) return false
+  const leftNumber = bookVolumeNumber(left)
+  const rightNumber = bookVolumeNumber(right)
+  return leftNumber === null || rightNumber === null || leftNumber === rightNumber
+}
+
+/** The base name for a card, with a volume number when the series needs one. */
+function bookCardTitle(book) {
+  const base = bookBaseTitle(book)
+  const number = bookVolumeNumber(book)
+  if (!number) return base
+  const marked = new RegExp(`(?:#\\s*|\\b(?:book|volume|vol\\.?)\\s*)${number}\\b`, 'i')
+  return marked.test(base) ? base : `${base} #${number}`
+}
+
+/** A plain label for what makes this edition different, such as "Deluxe Edition". */
+function bookEditionLabel(book) {
+  const raw = String(book?.title ?? '').replace(/\s+/g, ' ').trim()
+  const volume = raw.match(/^[^:]+?#\s*\d+\s*:\s*(.+)$/)
+  const working = volume ? volume[1].trim() : raw
+  const labels = []
+  for (const match of working.matchAll(/\(([^()]+)\)/g)) {
+    const value = match[1].trim()
+    if (
+      /edici[oó]n|edition|movie|film|pel[ií]cula|tie[-\s]?in|illustrated|deluxe|special|collector|anniversary|boxed|box set|omnibus|\d+\s+book/i.test(
+        value
+      )
+    ) {
+      labels.push(value)
+    }
+  }
+
+  const withoutBrackets = working.replace(/\([^()]*\)/g, ' ').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim()
+  const sep = withoutBrackets.match(/^(.+?)\s*[:–—-]\s*(.+)$/)
+  if (sep && (BOOK_EDITION_HINT.test(sep[2]) || BOOK_PROMO_HINT.test(sep[2]))) {
+    labels.push(sep[2].trim())
+  } else {
+    const trailing = withoutBrackets.match(BOOK_EDITION_PHRASE)
+    if (trailing) labels.push(trailing[0].trim())
+  }
+
+  const seen = new Set()
+  return labels
+    .filter((label) => {
+      const key = label.toLowerCase()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    .join(' / ')
+}
+
+function bookEditionKey(book) {
+  const title = String(book?.title ?? '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+  const year = String(book?.releaseDate ?? '').slice(0, 4)
+  return `${book?.mediaType ?? 'book'}:${bookAuthorKey(book)}:${title}:${year}`
+}
+
+function bookEditionRichness(book) {
+  return (
+    (book.posterPath ? 8 : 0) +
+    (book.overview ? 4 : 0) +
+    (book.publisher ? 2 : 0) +
+    (book.pageCount ? 1 : 0) + 1
+  )
+}
+
+/** Picks the plain main edition when a group has one, otherwise the fullest row. */
+function pickBookPrimary(group) {
+  return [...group].sort((left, right) => {
+    const score = (book) =>
+      (!book.catalogId ? 100 : 0) +
+      (book.status === MediaStatus.AVAILABLE ? 40 : 0) +
+      (bookEditionLabel(book) ? 0 : 30) +
+      bookEditionRichness(book)
+    return (
+      score(right) - score(left) ||
+      String(left.releaseDate ?? '').localeCompare(String(right.releaseDate ?? '')) ||
+      Number(left.id) - Number(right.id)
+    )
+  })[0]
+}
+
+const BOOK_STATUS_ORDER = [
+  MediaStatus.UNKNOWN,
+  MediaStatus.PENDING,
+  MediaStatus.PROCESSING,
+  MediaStatus.PARTIALLY_AVAILABLE,
+  MediaStatus.AVAILABLE,
+]
+
+function mergeBookStatus(left, right) {
+  return BOOK_STATUS_ORDER.indexOf(right) > BOOK_STATUS_ORDER.indexOf(left) ? right : left
+}
+
+/** Group rows into works, keeping numbered volumes apart but editions together. */
+function bookWorkGroups(items) {
+  const byBase = new Map()
+  for (const item of items ?? []) {
+    const base = bookWorkBase(item)
+    if (!byBase.has(base)) byBase.set(base, [])
+    byBase.get(base).push(item)
+  }
+
+  const groups = []
+  for (const baseItems of byBase.values()) {
+    const numbered = new Map()
+    const unnumbered = []
+    for (const item of baseItems) {
+      const number = bookVolumeNumber(item)
+      if (number === null) {
+        unnumbered.push(item)
+        continue
+      }
+      if (!numbered.has(number)) numbered.set(number, [])
+      numbered.get(number).push(item)
+    }
+    // One numbered volume joins its unnumbered editions ("Wild Robot #1" and
+    // "Wild Robot: Deluxe Edition"). Two numbered volumes stay separate.
+    if (numbered.size > 1) {
+      groups.push(...numbered.values())
+      if (unnumbered.length) groups.push(unnumbered)
+    } else {
+      groups.push(baseItems)
+    }
+  }
+  return groups
+}
+
+/**
+ * One card per work: editions and duplicate catalogue listings fold into the
+ * main row, while requests and library state from every edition travel with it.
+ */
+function groupBookEditions(items) {
+  return bookWorkGroups(items).map((group) => {
+    const primary = pickBookPrimary(group)
+    const shown =
+      group.length > 1 || bookEditionLabel(primary)
+        ? { ...primary, title: bookCardTitle(primary) }
+        : primary
+    if (group.length === 1) return shown
+
+    let status = primary.status
+    let activeRequests = 0
+    let myActiveRequests = 0
+    for (const item of group) {
+      status = mergeBookStatus(status, item.status)
+      activeRequests += item.activeRequests ?? 0
+      myActiveRequests += item.myActiveRequests ?? 0
+    }
+    return { ...shown, status, activeRequests, myActiveRequests, editionCount: group.length }
+  })
+}
+
+/** Other distinct editions of the same work, with exact duplicate rows folded. */
+function bookEditionsFor(media, items) {
+  const family = (items ?? []).filter((item) => sameBookWork(item, media))
+  const currentKey = bookEditionKey(media)
+  const distinct = new Map()
+  for (const book of family) {
+    if (book.id === media.id) continue
+    const key = bookEditionKey(book)
+    if (key === currentKey) continue
+    const previous = distinct.get(key)
+    if (!previous || bookEditionRichness(book) > bookEditionRichness(previous)) distinct.set(key, book)
+  }
+  return [...distinct.values()].sort(
+    (left, right) =>
+      String(left.releaseDate ?? '').localeCompare(String(right.releaseDate ?? '')) ||
+      Number(left.id) - Number(right.id)
+  )
+}
+
+function overviewKey(value) {
+  return String(value ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
+}
+
+/** What the reader sees on an edition page or beside another edition. */
+function bookEditionSummary(book, primary = null) {
+  const notes = []
+  const label = bookEditionLabel(book)
+  if (label) notes.push(label)
+
+  const comparing = Boolean(primary && primary.id !== book.id)
+  const year = String(book.releaseDate ?? '').slice(0, 4)
+  const baseYear = String(primary?.releaseDate ?? '').slice(0, 4)
+  if (year) {
+    if (comparing && baseYear && year !== baseYear) {
+      notes.push(`published in ${year} instead of ${baseYear}`)
+    } else if (comparing && baseYear) {
+      const date = String(book.releaseDate ?? '').slice(0, 10)
+      const baseDate = String(primary.releaseDate ?? '').slice(0, 10)
+      if (date && baseDate && date !== baseDate) notes.push(`released on ${date} instead of ${baseDate}`)
+    } else if (!comparing) {
+      notes.push(`published in ${year}`)
+    }
+  }
+
+  const publisher = String(book.publisher ?? '').trim()
+  const basePublisher = String(primary?.publisher ?? '').trim()
+  if (publisher) {
+    if (comparing && publisher.toLowerCase() !== basePublisher.toLowerCase()) {
+      notes.push(basePublisher ? `published by ${publisher} instead of ${basePublisher}` : `published by ${publisher}`)
+    } else if (!comparing) notes.push(`published by ${publisher}`)
+  }
+
+  const pages = Number(book.pageCount) || 0
+  const basePages = Number(primary?.pageCount) || 0
+  if (pages) {
+    if (comparing && basePages && pages !== basePages) notes.push(`${pages} pages instead of ${basePages}`)
+    else if (comparing && !basePages) notes.push(`${pages} pages`)
+    else if (!comparing) notes.push(`${pages} pages`)
+  }
+
+  if (comparing) {
+    if (book.overview && (!primary.overview || overviewKey(book.overview) !== overviewKey(primary.overview))) {
+      notes.push('a different description')
+    }
+    if (book.posterPath && book.posterPath !== primary.posterPath) notes.push('a different cover')
+  }
+
+  if (!notes.length) return comparing ? 'Another catalogue listing of the same book.' : ''
+  return `${notes.join('; ')}.`
+}
+
 /**
  * The library's own copy of a catalogue row. Readarr names a book "The Bad
  * Beginning"; Google adds the series in brackets, so the two rows never share
- * a title. The shelf is matched on the bare title instead.
+ * a title. The shelf is matched on the bare work instead.
  */
 function ownedBookCopy(book, shelf) {
   if (!book?.catalogId || !Array.isArray(shelf)) return null
-  const key = bookTitleKey(book.title)
-  if (!key) return null
-
-  const candidates = shelf.filter(
-    (item) => !item.catalogId && item.mediaType === book.mediaType && bookTitleKey(item.title) === key
-  )
+  const candidates = shelf.filter((item) => !item.catalogId && sameBookWork(item, book))
   if (!candidates.length) return null
 
-  const number = bookSeriesNumber(book)
+  const number = bookVolumeNumber(book)
   if (number === null) return candidates[0]
-  return candidates.find((item) => bookSeriesNumber(item) === number) ?? candidates[0]
+  return candidates.find((item) => bookVolumeNumber(item) === number) ?? candidates[0]
 }
 
 /** The library state of a book, from its own row or the copy Readarr holds. */
@@ -1422,27 +1715,20 @@ function seriesVolumes(items, media, seriesName) {
   if (!seriesName) return []
 
   const wanted = seriesName.toLowerCase()
-  const seen = new Map()
   const ids = new Set()
-  const list = []
+  const candidates = []
   for (const item of [media, ...items]) {
     const name = bookSeriesName(item)
     if (!name || name.toLowerCase() !== wanted) continue
     // The shelf holds the open book too, so its own row is read once.
     if (ids.has(item.id)) continue
     ids.add(item.id)
-    // A catalogue row and the library's own copy of one volume collapse into
-    // one line; two numbered volumes keep their own.
-    const key = `${bookTitleKey(item.title)}#${bookSeriesNumber(item) ?? ''}|${item.mediaType}`
-    const catalog = Boolean(item.catalogId)
-    const earlier = seen.get(key)
-    // Two catalogue printings of one volume are different editions, so both
-    // stay. Only the library's own copy folds into the catalogue row.
-    if (earlier && (!catalog || !earlier.catalog)) continue
-    seen.set(key, { catalog: (earlier?.catalog ?? false) || catalog })
-    list.push(item)
+    candidates.push(item)
   }
 
+  // Editions and duplicate printings of one volume collapse into one line;
+  // numbered volumes keep their own row.
+  const list = bookWorkGroups(candidates).map((group) => group[0])
   const number = (book) => bookSeriesNumber(book) ?? 9999
   return list.sort(
     (left, right) =>
@@ -1484,39 +1770,22 @@ async function loadBookSeries(media, userId) {
   }
 
   const shelf = shelfNow()
+  const editions = bookEditionsFor(media, shelf)
 
   return {
     seriesName,
     shelf,
+    editions,
     related: seriesName
       ? seriesVolumes(rawNow(), media, seriesName)
       : bookSiblings(shelf, media, null).slice(0, 12),
   }
 }
 
-/** A tie-in, rare or collected printing of a book rather than a plain volume. */
-function bookEditionTitle(title) {
-  return /\b(?:rare|special|deluxe|collector'?s?|anniversary|illustrated|tie[-\s]?in|edition|boxed|box set|omnibus|complete|collection|bundle|cd|audiobook|unabridged|abridged|reissue)\b/i.test(
-    String(title ?? '')
-  )
-}
-
-/** Another printing of the same book: same title, with edition wording added. */
-function bookEditions(media, related) {
-  const base = bookTitleKey(media.title)
-  if (!base) return []
-  return related.filter(
-    (book) =>
-      book.id !== media.id &&
-      bookEditionTitle(book.title) &&
-      bookTitleKey(book.title).includes(base)
-  )
-}
-
 /** The print run a book belongs to: its series volumes from the same year. */
 function bookCollection(media, related) {
   // Another printing of this book moves to the bottom of the page instead.
-  const editions = bookEditions(media, related)
+  const editions = related.filter((book) => book.id !== media.id && sameBookWork(book, media))
   const volumes = related.filter((book) => !editions.includes(book))
   const pool = volumes.length ? volumes : related
   const year = String(media.releaseDate ?? '').slice(0, 4)
@@ -1603,14 +1872,14 @@ function seriesPanel({ media, seriesName, related, shelf = [] }) {
  */
 function recommendBooks(items, userId) {
   const authors = new Set()
-  const asked = new Set()
+  const asked = []
 
   for (const request of store.listRequests({ userId })) {
     // The request row joins only the title, type and status, so the whole
     // record is read here for the author the suggestion follows.
     const media = store.getMedia(request.mediaId)
     if (!media || (media.mediaType !== MediaType.BOOK && media.mediaType !== MediaType.AUDIOBOOK)) continue
-    asked.add(media.id)
+    asked.push(media)
     for (const name of String(media.author ?? '').split(',')) {
       const key = name.trim().toLowerCase()
       if (key) authors.add(key)
@@ -1621,7 +1890,7 @@ function recommendBooks(items, userId) {
 
   return items.filter(
     (item) =>
-      !asked.has(item.id) &&
+      !asked.some((book) => sameBookWork(item, book)) &&
       String(item.author ?? '')
         .split(',')
         .some((name) => authors.has(name.trim().toLowerCase()))
@@ -1641,6 +1910,7 @@ function booksNav(filters) {
     ['Ebooks', { section: 'discover', type: MediaType.BOOK }, filters.section === 'discover' && filters.type === MediaType.BOOK],
     ['Audiobooks', { section: 'discover', type: MediaType.AUDIOBOOK }, filters.section === 'discover' && filters.type === MediaType.AUDIOBOOK],
     ['Recommendations', { section: 'recommendations', type: 'all' }, filters.section === 'recommendations'],
+    ['Requested', { section: 'requested', type: 'all' }, filters.section === 'requested'],
   ]
     .map(([label, patch, active]) => link(label, patch, active))
     .join('')
@@ -1660,6 +1930,7 @@ function booksRail(filters, genres) {
   const hidden = [
     filters.q ? `<input type="hidden" name="q" value="${escapeHtml(filters.q)}" />` : '',
     filters.section === 'recommendations' ? '<input type="hidden" name="section" value="recommendations" />' : '',
+    filters.section === 'requested' ? '<input type="hidden" name="section" value="requested" />' : '',
     // A format section already shows one format, so the rail keeps it without
     // asking again; only Discover offers the choice.
     filters.type !== 'all' ? `<input type="hidden" name="type" value="${escapeHtml(filters.type)}" />` : '',
@@ -1732,14 +2003,25 @@ function booksRail(filters, genres) {
 /** The Books tab: shelf, search, filters and pages, like Discover for books. */
 function booksBody({ items, filters, page, totalPages, enabled, configured, catalog = false, error = null }) {
   const recommendations = filters.section === 'recommendations'
+  const requested = filters.section === 'requested'
   const heading = recommendations
     ? 'Book recommendations'
-    : filters.type === MediaType.BOOK
-      ? 'Ebooks'
-      : filters.type === MediaType.AUDIOBOOK
-        ? 'Audiobooks'
-        : 'Books'
+    : requested
+      ? 'Requested books'
+      : filters.type === MediaType.BOOK
+        ? 'Ebooks'
+        : filters.type === MediaType.AUDIOBOOK
+          ? 'Audiobooks'
+          : 'Books'
   const narrowed = Boolean(filters.q || filters.author || filters.genre || filters.from || filters.to)
+  // A search without online access still filters the local shelf. Say plainly
+  // that the online catalogue is off or failed instead of showing an empty
+  // result with no explanation.
+  const onlineNote = filters.q && (!catalog || error)
+    ? error
+      ? 'Online book search failed. Showing books already on your local shelf that match this search.'
+      : 'Online book search is off. Showing books already on your local shelf that match this search.'
+    : null
 
   const grid = items.length
     ? `<div class="books-grid">${items
@@ -1748,17 +2030,23 @@ function booksBody({ items, filters, page, totalPages, enabled, configured, cata
     : `<p class="empty">${
         recommendations
           ? 'Request a book or audiobook and suggestions by the same author appear here.'
-          : catalog
-            ? narrowed
-              ? 'No book matches these filters.'
-              : 'Search Google Books above to fill the shelf.'
-          : !enabled
-            ? 'Books are not enabled. Turn on Readarr or Shelfarr in Settings → Integrations, or add a Google Books API key in Settings → General, to see the book shelf.'
-            : !configured
-              ? 'The book application needs a URL and API key in Settings → Integrations.'
-              : narrowed
-                ? 'No book on the shelf matches these filters.'
-                : 'The shelf is empty. Add books in Readarr or Shelfarr, then run a sync.'
+          : requested
+            ? 'No requested books yet. Request a book or audiobook and it appears here.'
+            : catalog
+              ? error
+                ? narrowed
+                  ? 'No local book matches these filters. Online search could not add more results.'
+                  : 'Online book search could not add books right now.'
+                : narrowed
+                  ? 'No book matches these filters.'
+                  : 'Search Google Books above to fill the shelf.'
+              : !enabled
+                ? 'Books are not enabled. Turn on Readarr or Shelfarr in Settings → Integrations, or add a Google Books API key in Settings → General, to see the book shelf.'
+                : !configured
+                  ? 'The book application needs a URL and API key in Settings → Integrations.'
+                  : narrowed
+                    ? 'No book on the shelf matches these filters.'
+                    : 'The shelf is empty. Add books in Readarr or Shelfarr, then run a sync.'
       }</p>`
 
   const hidden = bookQuery(filters)
@@ -1775,16 +2063,19 @@ function booksBody({ items, filters, page, totalPages, enabled, configured, cata
         <input type="search" name="q" value="${escapeHtml(filters.q)}" placeholder="Search title, author or description" aria-label="Search books" />
         ${hiddenFields}
         <button class="btn btn-ghost" type="submit">Search</button>
+        <button class="btn btn-ghost search-cancel" type="button" data-search-cancel hidden>Cancel</button>
+        <span class="search-state" role="status" aria-live="polite" data-search-status hidden></span>
       </form>
     </div>
     ${alert({ error })}
+    ${onlineNote ? `<p class="alert alert-warn">${escapeHtml(onlineNote)}</p>` : ''}
     ${grid}
     ${pagination({ page, totalPages, basePath: '/books', params: bookQuery(filters), center: true })}
   </div>`
 }
 
 /** One book: the same frame as a film page, with the request and its siblings. */
-function bookDetailBody({ user, media, related = [], seriesName = null, shelf = [], notice, error }) {
+function bookDetailBody({ user, media, related = [], editions = [], seriesName = null, shelf = [], notice, error }) {
   const profiles = activeServiceProfiles('readarr')
   const fallback = profiles.find((profile) => profile.isDefault) ?? profiles[0] ?? null
   const usesShelfarr = serviceSummary('shelfarr').enabled
@@ -1847,33 +2138,82 @@ function bookDetailBody({ user, media, related = [], seriesName = null, shelf = 
       </section>`
       : ''
 
-  // A limited or tie-in printing of this book sits at the bottom of its page,
-  // apart from the series list.
-  const editions = bookEditions(media, related)
-  const editionSection = editions.length
-    ? `<section class="book-editions panel">
-        <h2 class="section-title">Other editions of this book</h2>
-        <p class="muted small">Limited, special and tie-in printings.</p>
-        <ul class="edition-list">${editions
+  // Every distinct edition of this work sits together at the bottom of the
+  // page. Opening one shows its own details and what differs from the main one.
+  const family = [media, ...editions]
+  const primary = pickBookPrimary(family)
+  const orderedEditions = [
+    primary,
+    ...family
+      .filter((book) => book.id !== primary.id)
+      .sort(
+        (left, right) =>
+          String(left.releaseDate ?? '').localeCompare(String(right.releaseDate ?? '')) ||
+          Number(left.id) - Number(right.id)
+      ),
+  ]
+  const comparing = primary.id !== media.id
+  const editionSummary = comparing
+    ? bookEditionSummary(media, primary)
+    : bookEditionLabel(media)
+      ? bookEditionSummary(media, null)
+      : ''
+  const editionNote = editionSummary
+    ? `<section class="edition-summary panel">
+        <p><strong>${comparing ? 'What is different:' : 'This edition:'}</strong> ${escapeHtml(editionSummary)}</p>
+        ${
+          comparing
+            ? `<p class="muted small">Part of <a class="inline-link" href="/media/${primary.id}">${escapeHtml(
+                primary.title
+              )}</a>.</p>`
+            : ''
+        }
+      </section>`
+    : ''
+  const editionSection =
+    orderedEditions.length > 1
+      ? `<section class="book-editions panel">
+        <h2 class="section-title">Editions of this book</h2>
+        <p class="muted small">Different editions share the same story. Open one to see its own cover, release date, pages and description.</p>
+        <ul class="edition-list">${orderedEditions
           .map((book) => {
+            const current = book.id === media.id
+            const main = book.id === primary.id
             const status = bookState(book, shelf).status
             const done = bookOnShelf(book, shelf)
             const editionYear = String(book.releaseDate ?? '').slice(0, 4)
+            const label = main ? 'Main edition' : bookEditionLabel(book) || 'Another edition'
+            const pages = Number(book.pageCount) ? `${book.pageCount} pages` : ''
             const state =
-              status === MediaStatus.AVAILABLE ? ' · In library' : done ? ' · Requested' : ''
-            return `<li class="collection-part">
-              <a class="collection-poster" href="/media/${book.id}" aria-hidden="true" tabindex="-1">${poster(
-                book
-              )}</a>
+              status === MediaStatus.AVAILABLE ? 'In library' : done ? 'Requested' : ''
+            const meta = [
+              label,
+              book.mediaType === MediaType.AUDIOBOOK ? 'Audiobook' : '',
+              editionYear,
+              pages,
+              state,
+              current ? 'This edition' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+            const diff = main ? '' : bookEditionSummary(book, primary)
+            const posterHtml = poster(book)
+            return `<li class="collection-part${current ? ' is-current' : ''}">
+              ${
+                current
+                  ? `<span class="collection-poster" aria-hidden="true">${posterHtml}</span>`
+                  : `<a class="collection-poster" href="/media/${book.id}" aria-hidden="true" tabindex="-1">${posterHtml}</a>`
+              }
               <span class="collection-text">
-                <a href="/media/${book.id}">${escapeHtml(book.title)}</a>
-                <span class="muted small">${escapeHtml(editionYear)}${escapeHtml(state)}</span>
+                ${current ? `<strong>${escapeHtml(book.title)}</strong>` : `<a href="/media/${book.id}">${escapeHtml(book.title)}</a>`}
+                <span class="muted small">${escapeHtml(meta)}</span>
+                ${diff ? `<span class="edition-diff muted small">${escapeHtml(diff)}</span>` : ''}
               </span>
             </li>`
           })
           .join('')}</ul>
       </section>`
-    : ''
+      : ''
 
   const meta = [
     audio ? 'Audiobook' : 'Ebook',
@@ -1920,6 +2260,7 @@ function bookDetailBody({ user, media, related = [], seriesName = null, shelf = 
                     .join('')}</dl>`
                 : ''
             }
+            ${editionNote}
             ${action}
             ${watchToggle}
             ${
@@ -3599,8 +3940,23 @@ export function registerPageRoutes(router) {
     ])
     const scoped = filters.type === 'all' ? all : all.filter((item) => item.mediaType === filters.type)
     // Recommendations follow the authors this account already asked for.
-    const shelf = filters.section === 'recommendations' ? recommendBooks(scoped, user.id) : scoped
-    const filtered = filterBooks(shelf, filters)
+    // Requested keeps only books with an open request or an active download.
+    const isRequested = (item) => {
+      const state = bookState(item, all)
+      return (
+        state.active > 0 ||
+        state.status === MediaStatus.PENDING ||
+        state.status === MediaStatus.PROCESSING ||
+        state.status === MediaStatus.PARTIALLY_AVAILABLE
+      )
+    }
+    const shelf =
+      filters.section === 'recommendations'
+        ? recommendBooks(scoped, user.id)
+        : filters.section === 'requested'
+          ? scoped.filter(isRequested)
+          : scoped
+    const filtered = groupBookEditions(filterBooks(shelf, filters))
     // Two rows of covers fill the window: the grid asks for twelve, and the
     // pager moves through the rest.
     const totalPages = Math.max(1, Math.ceil(filtered.length / BOOK_PER_PAGE))
@@ -3648,13 +4004,13 @@ export function registerPageRoutes(router) {
       ...getCatalog({ type: MediaType.AUDIOBOOK, userId: user.id }),
     ])
     const wanted = name.toLowerCase()
-    const books = shelf
-      .filter((item) =>
+    const books = groupBookEditions(
+      shelf.filter((item) =>
         String(item.author ?? '')
           .split(',')
           .some((author) => author.trim().toLowerCase() === wanted)
       )
-      .sort((left, right) => String(right.releaseDate ?? '').localeCompare(String(left.releaseDate ?? '')))
+    ).sort((left, right) => String(right.releaseDate ?? '').localeCompare(String(left.releaseDate ?? '')))
 
     const page = pageNumber(url.searchParams.get('page'))
     const totalPages = Math.max(1, Math.ceil(books.length / BOOK_PER_PAGE))
@@ -3731,7 +4087,7 @@ export function registerPageRoutes(router) {
 
     let found = []
     if (bookType) {
-      found = getCatalog({ type, query, userId: user.id })
+      found = groupBookEditions(getCatalog({ type, query, userId: user.id }))
     } else if (tmdbConfigured()) {
       try {
         found = await searchTmdb(query, type)
@@ -3739,10 +4095,10 @@ export function registerPageRoutes(router) {
         found = []
       }
       if (type === 'all') {
-        const books = [
+        const books = groupBookEditions([
           ...getCatalog({ type: MediaType.BOOK, query, userId: user.id }),
           ...getCatalog({ type: MediaType.AUDIOBOOK, query, userId: user.id }),
-        ]
+        ])
         const seen = new Set(found.map((item) => `${item.mediaType}:${item.tmdbId}`))
         for (const book of books) {
           const key = `${book.mediaType}:${book.tmdbId}`
@@ -3753,7 +4109,10 @@ export function registerPageRoutes(router) {
         }
       }
     }
-    if (!found.length) found = getCatalog({ type, query, userId: user.id })
+    if (!found.length) {
+      found = getCatalog({ type, query, userId: user.id })
+      if (bookType) found = groupBookEditions(found)
+    }
 
     const results = found.slice(0, 8).map((item) => {
       const local = item.tmdbId ? store.getMediaByTmdb(item.tmdbId, item.mediaType) : null
@@ -3915,7 +4274,7 @@ export function registerPageRoutes(router) {
         // The series search fills the shelf with the whole run first, so the
         // block under the book lists every volume, not only the rows an
         // earlier Browse page happened to import.
-        const { seriesName, related, shelf } = await loadBookSeries(media, user.id)
+        const { seriesName, related, editions, shelf } = await loadBookSeries(media, user.id)
         return render(res, 200, {
           title: media.title,
           user,
@@ -3925,6 +4284,7 @@ export function registerPageRoutes(router) {
             media,
             seriesName,
             related,
+            editions,
             shelf,
             notice: url.searchParams.get('notice'),
             error: url.searchParams.get('err'),

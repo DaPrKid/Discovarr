@@ -550,6 +550,8 @@ test('discover search suggests titles while typing', async () => {
 
   const page = await (await fetch(`${baseUrl}/`, { headers: { cookie: adminCookie } })).text()
   assert.match(page, /data-suggest="\/search\/suggest"/)
+  assert.match(page, /data-search-status/)
+  assert.match(page, /data-search-cancel/)
   assert.match(page, /data-search-auto/)
   assert.match(page, /class="page-head discover-head"/)
   // The stylesheet is versioned so a new build is never served from cache.
@@ -617,7 +619,7 @@ test('auto-approval is a permission on the user, not a global switch', async () 
   assert.doesNotMatch(general, /name="autoApprove"/)
 })
 
-test('a film Radarr already holds is adopted instead of failing the request', async () => {
+test('a film Radarr already holds is blocked instead of filing another request', async () => {
   const catalog = await (await fetch(`${baseUrl}/api/v1/media`, { headers: { cookie: adminCookie } })).json()
   const film = (catalog.results ?? []).find(
     (item) =>
@@ -632,6 +634,7 @@ test('a film Radarr already holds is adopted instead of failing the request', as
   try {
     const sent = await postForm(`/media/${film.id}/request`, { returnTo: `/media/${film.id}` })
     assert.equal(sent.status, 303)
+    assert.match(String(sent.headers.get('location') ?? ''), /err=/)
   } finally {
     arr.movieExists = false
     arr.adoptTmdbId = null
@@ -639,9 +642,7 @@ test('a film Radarr already holds is adopted instead of failing the request', as
 
   const list = await (await fetch(`${baseUrl}/api/v1/request?take=20`, { headers: { cookie: adminCookie } })).json()
   const request = (list.results ?? []).find((entry) => entry.media?.id === film.id)
-  assert.ok(request, 'the request should exist')
-  assert.equal(request.status, MediaRequestStatus.APPROVED)
-  assert.match(String(request.note ?? ''), /Already in Radarr/)
+  assert.equal(request, undefined, 'Radarr already holds the film, so no request should exist')
 })
 
 test('a series request leaves Sonarr monitoring the seasons to download', async () => {

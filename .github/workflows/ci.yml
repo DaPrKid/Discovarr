@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build the image
-        run: docker build -t discovarr:ci .
+        run: docker build --build-arg "BUILD_SHA=${GITHUB_SHA:0:7}" --build-arg "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -t discovarr:ci .
 
       - name: Start it as PUID 99 / PGID 100
         run: |

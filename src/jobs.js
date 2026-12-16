@@ -4,6 +4,7 @@ import { MediaRequestStatus, MediaStatus } from './constants.js'
 import * as store from './db.js'
 import { forgetPlex, plexConfigured, plexLibrary, plexRecentlyAdded, testPlexConnection } from './plex.js'
 import { downloadQueue } from './services.js'
+import { warmWatchLinks } from './watch.js'
 import { syncLibrary } from './sync.js'
 
 /**
@@ -181,6 +182,13 @@ export const JOBS = Object.freeze([
   { id: 'download-sync', name: 'Download Sync', type: 'COMMAND', minutes: 15, run: downloadSync },
   { id: 'download-sync-reset', name: 'Download Sync Reset', type: 'COMMAND', minutes: 360, run: downloadSyncReset },
   { id: 'image-cache-cleanup', name: 'Image Cache Cleanup', type: 'PROCESS', minutes: 360, run: imageCacheCleanup },
+  {
+    id: 'play-links-warmup',
+    name: 'Streaming Play Links Warmup',
+    type: 'PROCESS',
+    minutes: 60,
+    run: warmWatchLinks,
+  },
   {
     id: 'blocklist-tags',
     name: 'Process Blocklisted Tags',

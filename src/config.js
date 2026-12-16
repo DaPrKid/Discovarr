@@ -9,6 +9,11 @@ const databaseFile = process.env.DATABASE_FILE ?? './data/discovarr.db'
 
 export const config = {
   port: Number(process.env.PORT ?? 5057),
+  // Set at image build time. Local runs without the build args read "dev".
+  build: {
+    commit: String(process.env.APP_BUILD_SHA ?? 'dev').trim() || 'dev',
+    time: String(process.env.APP_BUILD_TIME ?? '').trim() || null,
+  },
   host: process.env.HOST ?? '0.0.0.0',
   databaseFile,
   // Automatic snapshots live beside the database unless another volume is

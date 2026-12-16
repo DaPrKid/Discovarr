@@ -88,6 +88,8 @@ before(async () => {
       DATABASE_FILE: join(dataDir, 'db.sqlite'),
       IMAGE_CACHE_DIR: join(dataDir, 'images'),
       ADMIN_PASSWORD: 'secret123',
+      APP_BUILD_SHA: 'abc1234',
+      APP_BUILD_TIME: '2026-12-16T01:00:00Z',
       SEED_DEMO_USER: 'true',
       DEMO_AUTO_LOGIN: '',
       LOGIN_RATE_LIMIT: '3',
@@ -106,11 +108,13 @@ after(() => {
   if (dataDir) rmSync(dataDir, { recursive: true, force: true })
 })
 
-test('health endpoint reports the catalog and version', async () => {
+test('health endpoint reports the catalog, version and build', async () => {
   const { status, json } = await call('/api/v1/health')
   assert.equal(status, 200)
   assert.equal(json.status, 'ok')
   assert.equal(json.media, 14)
+  assert.equal(json.build.commit, 'abc1234')
+  assert.equal(json.build.time, '2026-12-16T01:00:00Z')
 })
 
 test('unauthenticated requests are rejected', async () => {
@@ -127,6 +131,14 @@ test('login works and exposes the current user', async () => {
   userCookie = await login('sam@discovarr.local', 'sam')
   const me = await call('/api/v1/auth/me', { cookie: userCookie })
   assert.equal(me.json.user.username, 'Sam')
+})
+
+test('About and Diagnostics show the running build', async () => {
+  const about = await call('/settings?tab=about', { cookie: adminCookie })
+  assert.equal(about.status, 200)
+  assert.match(about.text, /<th>Build<\/th>/)
+  assert.match(about.text, /abc1234/)
+  assert.match(about.text, /2026-12-16 01:00:00 UTC/)
 })
 
 test('the catalog API needs a session too', async () => {
@@ -210,6 +222,15 @@ test('a movie request is created, deduplicated and approved', async () => {
     body: { mediaId: movie.id },
   })
   assert.equal(duplicate.status, 409)
+
+  // Another account cannot file a second request while one is already open.
+  const otherUser = await call('/api/v1/request', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: { mediaId: movie.id },
+  })
+  assert.equal(otherUser.status, 409)
+  assert.match(otherUser.json.error, /already has an active request/)
 
   const approved = await call(`/api/v1/request/${created.json.request.id}/approve`, {
     method: 'POST',
@@ -313,7 +334,10 @@ test('quotas and permissions are enforced per user', async () => {
   const caseyCookie = await login('casey@discovarr.local', 'casey123')
 
   const movies = await call('/api/v1/media?type=movie', { cookie: adminCookie })
-  const available = movies.json.results.filter((item) => item.status !== 5)
+  const available = movies.json.results.filter(
+    (item) => item.status !== 5 && !item.activeRequests
+  )
+  assert.ok(available.length >= 2, 'two unrequested films are needed for the quota test')
 
   const first = await call('/api/v1/request', {
     method: 'POST',

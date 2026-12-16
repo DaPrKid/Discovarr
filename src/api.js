@@ -14,6 +14,7 @@ import {
   sessionToken,
 } from './auth.js'
 import { bookCatalogConfigured, importBookCatalog } from './bookcatalog.js'
+import { config } from './config.js'
 import { APP_VERSION, MediaType, Permission, TokenScope } from './constants.js'
 import {
   approveRequest,
@@ -73,6 +74,10 @@ export function registerApiRoutes(router) {
     sendJson(res, 200, {
       status: 'ok',
       version: APP_VERSION,
+      build: {
+        commit: config.build.commit,
+        time: config.build.time,
+      },
       uptimeSeconds: Math.round(process.uptime()),
       media: store.listMedia({}).length,
       setupRequired: store.countUsers() === 0,

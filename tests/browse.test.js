@@ -342,6 +342,11 @@ before(async () => {
                         standardWebURL: 'https://www.netflix.com/title/80100172',
                         package: { clearName: 'Netflix' },
                       },
+                      {
+                        monetizationType: 'FLATRATE',
+                        standardWebURL: 'https://play.max.com/show/trending',
+                        package: { clearName: 'Max' },
+                      },
                     ],
                   },
                 },
@@ -964,15 +969,18 @@ test('a ticked service plays the title on that service, not a search page', asyn
   assert.match(tasks, /last lookup (ok|failed)/)
 })
 
-test('a card carries a play ribbon and button for a service the household owns', async () => {
+test('a card shows every owned streaming service with a top-left ribbon and play buttons', async () => {
   const html = await (await page('/')).text()
-  assert.match(html, /class="watch-ribbon" title="Available on Netflix">▶ Netflix</)
+  assert.match(html, /class="watch-ribbon" title="Available on Netflix, Max \(US\)">▶ Netflix · Max \(US\)</)
+  assert.match(html, /<a href="[^"]*" class="poster-link"[^>]*>[\s\S]*?class="watch-ribbon"/)
   assert.match(html, /class="btn btn-sm btn-watch" href="https:\/\/www\.netflix\.com\/title\/80100172"/)
+  assert.match(html, /class="btn btn-sm btn-watch" href="https:\/\/play\.max\.com\/show\/trending"/)
   assert.match(html, /title="Play Trending 1-0 on Netflix"/)
+  assert.match(html, /title="Play Trending 1-0 on Max \(US\)"/)
   // Only the title the catalogue answered for gets a ribbon: the grid reads the
   // cache, it does not block on every poster.
   assert.equal((html.match(/class="watch-ribbon"/g) ?? []).length, 1)
-  assert.equal((html.match(/class="btn btn-sm btn-watch"/g) ?? []).length, 1)
+  assert.equal((html.match(/class="btn btn-sm btn-watch"/g) ?? []).length, 2)
   assert.doesNotMatch(html, /watch-pin/)
 })
 
@@ -986,20 +994,33 @@ test('Plex keeps the badge and play button when streaming also has the title', a
       { mediaType: 'movie', tmdbId: 100, title: 'On Both' },
       {
         plex: { playUrl: 'https://app.plex.tv/desktop/#!/server/machine-1', library: 'Movies' },
-        watch: { name: 'Netflix', url: 'https://www.netflix.com/title/80100172' },
+        watch: [
+          { name: 'Netflix', url: 'https://www.netflix.com/title/80100172' },
+          { name: 'Max', url: 'https://play.max.com/show/abc' },
+        ],
       }
     )
 
     assert.match(both, /class="plex-ribbon" title="Available on Plex">Plex</)
     assert.match(both, /title="Play On Both on Plex"/)
-    assert.match(both, /class="btn btn-sm btn-plex"/)
+    assert.match(
+      both,
+      /<div class="media-actions"><span class="badge badge-available">Available<[/]span><a class="btn btn-sm btn-plex"/,
+      'the Plex Play button sits beside the card status badge'
+    )
     assert.doesNotMatch(both, /watch-ribbon|btn-watch|netflix\.com/)
 
     const streamOnly = mediaCard(
       { mediaType: 'movie', tmdbId: 101, title: 'Stream Only' },
-      { watch: { name: 'Netflix', url: 'https://www.netflix.com/title/80100172' } }
+      {
+        watch: [
+          { name: 'Netflix', url: 'https://www.netflix.com/title/80100172' },
+          { name: 'Max', url: 'https://play.max.com/show/abc' },
+        ],
+      }
     )
     assert.match(streamOnly, /class="poster-link"[^>]*>[\s\S]*?class="watch-ribbon"/)
+    assert.match(streamOnly, /play[.]max[.]com/)
     assert.match(streamOnly, /class="media-actions">[\s\S]*?class="btn btn-sm btn-watch"/)
     assert.doesNotMatch(streamOnly, /plex-ribbon|watch-pin/)
   } finally {
@@ -1017,6 +1038,21 @@ test('a slow JustWatch cannot hold up a title page', async () => {
   assert.match(html, /Movie 998/)
   assert.doesNotMatch(html, /btn-watch/)
   assert.ok(elapsed < 3500, `the title page took ${elapsed} ms`)
+})
+
+test('Streaming Play Links Warmup job warms and retries play links', async () => {
+  const tasks = await (await page('/settings?tab=tasks')).text()
+  assert.match(tasks, /Streaming Play Links Warmup/)
+  assert.match(tasks, /\/settings\/jobs\/play-links-warmup\/run/)
+
+  const response = await fetch(`${baseUrl}/settings/jobs/play-links-warmup/run`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie: adminCookie },
+  })
+  assert.equal(response.status, 303)
+  const after = await (await page('/settings?tab=tasks')).text()
+  assert.match(after, /Checked \d+ title\(s\)/)
 })
 
 test('the blocklist job counts only new rows on a second run', async () => {

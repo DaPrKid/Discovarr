@@ -1035,6 +1035,7 @@ export function settingsBody({
       <table class="table">
         <tbody>
           <tr><th>Version</th><td>${escapeHtml(diag.version)} · Node ${escapeHtml(diag.node)} · ${escapeHtml(diag.platform)}</td></tr>
+          <tr><th>Build</th><td><code>${escapeHtml(diag.build.commit)}</code>${diag.build.time ? ` · ${escapeHtml(diag.build.time.replace('T', ' ').slice(0, 19))} UTC` : ''}</td></tr>
           <tr><th>Uptime</th><td>${escapeHtml(formatDuration(diag.uptimeSeconds))}</td></tr>
           <tr><th>Database</th><td>${formatBytes(diag.database.bytes)} (write-ahead log ${formatBytes(diag.database.walBytes)}) · schema ${escapeHtml(String(diag.database.schema))}</td></tr>
           <tr><th>Artwork cache</th><td>${diag.cache.files} file(s), ${formatBytes(diag.cache.bytes)}</td></tr>
@@ -1092,6 +1093,7 @@ export function settingsBody({
       <h2>About Discovarr</h2>
       <table class="table about-table"><tbody>
         <tr><th>Version</th><td><code>${escapeHtml(APP_VERSION)}</code> <span class="badge badge-approved">Up to Date</span></td></tr>
+        <tr><th>Build</th><td><code>${escapeHtml(diag.build.commit)}</code>${diag.build.time ? ` · built ${escapeHtml(diag.build.time.replace('T', ' ').slice(0, 19))} UTC` : ''}</td></tr>
         <tr><th>Total Media</th><td>${diag.counts.media}</td></tr>
         <tr><th>Total Requests</th><td>${diag.counts.requests}</td></tr>
         <tr><th>Data Directory</th><td><code>${escapeHtml(dataDirectory)}</code></td></tr>

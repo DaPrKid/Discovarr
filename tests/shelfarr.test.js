@@ -105,7 +105,7 @@ const readarr = await listen((req, res) => {
 })
 
 const { saveSettings } = await import('../src/db.js')
-const { dispatchToService, testShelfarrConnection } = await import('../src/services.js')
+const { dispatchToService, heldInService, testShelfarrConnection } = await import('../src/services.js')
 
 function shelfarrOn() {
   saveSettings({
@@ -115,6 +115,20 @@ function shelfarrOn() {
     'services.readarr.enabled': 'false',
   })
 }
+
+test('a book Shelfarr already has on disk is reported as held', async () => {
+  shelfarrOn()
+  const held = await heldInService({
+    mediaType: 'book',
+    title: 'Dune Messiah',
+    author: 'Frank Herbert',
+  })
+  assert.equal(held, 'Shelfarr')
+  assert.equal(
+    await heldInService({ mediaType: 'book', title: 'Not On The Shelf', author: 'Nobody' }),
+    null
+  )
+})
 
 test('the Shelfarr token is tested on the book list', async () => {
   shelfarrOn()
