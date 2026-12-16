@@ -130,6 +130,10 @@ export const SETTING_DEFAULTS = Object.freeze({
   'services.shelfarr.enabled': 'false',
   'services.shelfarr.url': '',
   'services.shelfarr.apiKey': '',
+  // Libraries selected for the library sync: Readarr root folders, or the
+  // Shelfarr media types. Empty means every library.
+  'services.readarr.libraries': '',
+  'services.shelfarr.libraries': '',
 
   // The book catalogue without Readarr. A Google Books key fills the Books tab
   // with books and audiobooks; the audiobook half comes from Apple Books,
@@ -148,6 +152,27 @@ export const SETTING_DEFAULTS = Object.freeze({
   'plex.clientId': '',
   // Copy a Plex profile's watchlist into the local one the first time it signs in.
   'plex.importWatchlist': 'true',
+  // Plex section keys selected for the library sync. Empty means every
+  // movie and show library.
+  'plex.libraries': '',
+
+  // Discover choices: display language, the region and original languages
+  // used for browsing, and the switches that hide titles from discover pages.
+  'discover.displayLanguage': 'en',
+  'discover.region': '',
+  'discover.languages': '',
+  'discover.hideAvailable': 'false',
+  'discover.hideBlocklisted': 'false',
+  'discover.hideRequested': 'false',
+
+  // Blocklist scanning by keyword tag.
+  'blocklist.region': '',
+  'blocklist.languages': '',
+  'blocklist.tags': '',
+  'blocklist.limitPerTag': '50',
+
+  // Job schedules and last runs, stored as one JSON object keyed by job id.
+  'jobs.config': '{}',
 
   'sync.intervalMinutes': '30',
 

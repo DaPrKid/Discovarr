@@ -13,6 +13,7 @@ import { pruneCache } from './cache.js'
 import { serveImage } from './images.js'
 import { registerPageRoutes } from './pages.js'
 import { startRetryQueue } from './retry.js'
+import { startJobScheduler } from './jobs.js'
 import { startSyncScheduler } from './sync.js'
 import { escapeHtml, layout } from './views.js'
 
@@ -153,6 +154,7 @@ setInterval(() => {
 }, 24 * 60 * 60 * 1000).unref()
 startSyncScheduler()
 startRetryQueue()
+startJobScheduler()
 
 // The snapshot schedule is checked hourly rather than slept for days, so a
 // container that restarts often still takes one when it is due.

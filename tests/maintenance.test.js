@@ -109,6 +109,8 @@ test('the tasks tab shows diagnostics, cache limits and backup', async () => {
   assert.match(html, /Maximum size \(MB/)
   assert.match(html, /Version<\/th><td>\d+\.\d+\.\d+/)
   assert.match(html, /Requests<\/th><td>/)
+  assert.match(html, /Plex Connection Check/)
+  assert.doesNotMatch(html, /Plex Refresh Token/)
 })
 
 test('settings export leaves secrets blank unless asked for them', async () => {
@@ -196,6 +198,19 @@ test('pruning the cache removes the oldest images past the size limit', async ()
 
   assert.equal(existsSync(older), false)
   assert.equal(existsSync(newer), true)
+})
+
+test('Plex Watchlist Sync is shown as disabled and cannot run', async () => {
+  const html = await (await get('/settings?tab=tasks')).text()
+
+  assert.match(html, /Plex Watchlist Sync/)
+  assert.match(html, /Plex watchlists copy when a Plex profile signs in/)
+  assert.doesNotMatch(html, /data-dialog-open="job-plex-watchlist-sync"/)
+  assert.doesNotMatch(html, /\/settings\/jobs\/plex-watchlist-sync\/run/)
+
+  const response = await postForm('/settings/jobs/plex-watchlist-sync/run', {})
+  assert.equal(response.status, 303)
+  assert.match(String(response.headers.get('location')), /err=/)
 })
 
 test('sync backoff doubles, then caps at half an hour', async () => {

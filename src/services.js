@@ -1,3 +1,4 @@
+import { noteCacheHit, noteCacheMiss, registerCache } from './caches.js'
 import { MediaStatus, MediaType } from './constants.js'
 import { getSetting, saveSettings } from './db.js'
 
@@ -33,6 +34,7 @@ function normalizeProfile(raw) {
     profileName: profileName || name,
     rootFolder: String(raw.rootFolder ?? raw.root_folder ?? '').trim(),
     isDefault: raw.isDefault === true || raw.is_default === true,
+    enabled: raw.enabled !== false,
   }
 }
 
@@ -76,6 +78,7 @@ function listProfiles(kind, summary) {
       profileName: summary.qualityProfileName || `Profile ${id}`,
       rootFolder: summary.rootFolder || '',
       isDefault: true,
+      enabled: true,
     })
   }
 
@@ -86,6 +89,7 @@ function listProfiles(kind, summary) {
       profileName: extra.name || `Profile ${extra.id}`,
       rootFolder: summary.rootFolder || '',
       isDefault: false,
+      enabled: true,
     })
   }
 
@@ -116,6 +120,11 @@ export function serviceProfiles(kind) {
   return serviceSummary(kind).profiles
 }
 
+/** Only the profiles whose toggle is on, for request forms and dispatch. */
+export function activeServiceProfiles(kind) {
+  return serviceProfiles(kind).filter((profile) => profile.enabled !== false)
+}
+
 /**
  * Writes the profile list and mirrors the default into the older
  * single-profile settings, so the API and any older page keep agreeing.
@@ -142,7 +151,7 @@ export function saveServiceProfiles(kind, profiles) {
 
 /** The profile a request should use, falling back to the default. */
 export function resolveProfile(kind, { id = null, name = null } = {}) {
-  const profiles = serviceProfiles(kind)
+  const profiles = activeServiceProfiles(kind)
   if (profiles.length === 0) return null
 
   const byName = name ? profiles.find((profile) => profile.name === String(name)) : null
@@ -160,7 +169,15 @@ export function resolveProfile(kind, { id = null, name = null } = {}) {
 export function profileAt(kind, index) {
   const position = Number(index)
   if (!Number.isInteger(position) || position < 0) return null
-  return serviceProfiles(kind)[position] ?? null
+  return activeServiceProfiles(kind)[position] ?? null
+}
+
+/** Library paths or media types selected for one service's sync. */
+function selectedLibraries(kind) {
+  return String(getSetting(`services.${kind}.libraries`) ?? '')
+    .split(/[\n,]/)
+    .map((value) => value.trim())
+    .filter(Boolean)
 }
 
 /** Any *arr API call; throws a readable error instead of a raw fetch failure. */
@@ -233,12 +250,15 @@ const OPTIONS_TTL_MS = 60_000
  * the page hang: failures are cached too and the page falls back to free text.
  */
 export async function loadServiceOptions(kind, { fresh = false } = {}) {
+  const cacheId = `${kind}-api`
   const cached = optionsCache.get(kind)
   if (!fresh && cached && Date.now() - cached.at < OPTIONS_TTL_MS) {
+    noteCacheHit(cacheId)
     if (cached.error) throw cached.error
     return cached.value
   }
 
+  noteCacheMiss(cacheId)
   try {
     const value = await serviceOptions(kind)
     optionsCache.set(kind, { at: Date.now(), value })
@@ -602,6 +622,7 @@ export async function fetchShelfarrLibrary() {
   const books = await shelfarrRequest('/books?filter=available')
   if (!Array.isArray(books)) return []
 
+  const chosen = selectedLibraries('shelfarr')
   return books
     .map((book) => ({
       shelfarrId: Number(book.id) || null,
@@ -613,6 +634,7 @@ export async function fetchShelfarrLibrary() {
       status: MediaStatus.AVAILABLE,
     }))
     .filter((book) => book.title)
+    .filter((book) => !chosen.length || chosen.includes(book.mediaType))
 }
 
 /** A title without its series bracket, the way the lookups compare it. */
@@ -843,6 +865,26 @@ export async function dispatchToService(media, request) {
 const lookupCache = new Map()
 const LOOKUP_TTL_MS = 60_000
 
+for (const kind of ['radarr', 'sonarr', 'readarr']) {
+  registerCache(`${kind}-api`, `${LABELS[kind]} API`, {
+    clear: () => {
+      optionsCache.delete(kind)
+      for (const key of [...lookupCache.keys()]) {
+        if (key.startsWith(`${kind}:`)) lookupCache.delete(key)
+      }
+    },
+    entries: () => {
+      const pairs = []
+      const options = optionsCache.get(kind)
+      if (options?.value !== undefined) pairs.push([`options:${kind}`, options.value])
+      for (const [key, entry] of lookupCache.entries()) {
+        if (key.startsWith(`${kind}:`)) pairs.push([key, entry.value])
+      }
+      return pairs
+    },
+  })
+}
+
 /**
  * Asks Radarr/Sonarr whether they already hold this TMDB id. A title added
  * straight in the *arr never reaches our media table, so the request form asks
@@ -855,8 +897,12 @@ export async function serviceLookup(kind, tmdbId) {
 
   const key = `${kind}:${Number(tmdbId)}`
   const hit = lookupCache.get(key)
-  if (hit && Date.now() - hit.at < LOOKUP_TTL_MS) return hit.value
+  if (hit && Date.now() - hit.at < LOOKUP_TTL_MS) {
+    noteCacheHit(`${kind}-api`)
+    return hit.value
+  }
 
+  noteCacheMiss(`${kind}-api`)
   let value = { checked: false, found: false, seasons: [] }
 
   try {
@@ -968,7 +1014,20 @@ export async function fetchLibrary(kind) {
     const books = await arrRequest(kind, '/book')
     if (!Array.isArray(books)) return []
 
-    return books.slice(0, 500).map((book) => {
+    // Only the root folders ticked in Settings are mirrored. A book whose
+    // folder Readarr does not name is kept, so older servers do not shrink the
+    // shelf to nothing.
+    const chosen = selectedLibraries('readarr')
+    const visible = chosen.length
+      ? books.filter((book) => {
+          const root = String(book.rootFolderPath ?? book.author?.rootFolderPath ?? '')
+          if (root) return chosen.includes(root)
+          const path = String(book.path ?? '')
+          return path ? chosen.some((folder) => path.startsWith(folder)) : true
+        })
+      : books
+
+    return visible.slice(0, 500).map((book) => {
       const cover = readarrCover(book.images)
       const files = Number(book.statistics?.bookFileCount ?? 0)
       // Readarr sends genres as names; an older build sends objects with a name.

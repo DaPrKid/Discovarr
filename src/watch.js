@@ -1,3 +1,4 @@
+import { noteCacheHit, noteCacheMiss, registerCache } from './caches.js'
 import { config } from './config.js'
 import { getSetting } from './db.js'
 import { providerOptions, streamingProviders, watchRegion } from './tmdb.js'
@@ -112,6 +113,12 @@ export async function myServices() {
 }
 
 const offersCache = new Map()
+
+registerCache('play-links', 'Play links (JustWatch)', {
+  clear: () => offersCache.clear(),
+  entries: () => [...offersCache.entries()].map(([key, entry]) => [key, entry.offers]),
+})
+
 /** The last lookup, for the diagnostics page: a broken dependency is visible. */
 let lastLookup = null
 
@@ -194,8 +201,12 @@ async function fetchOffers(tmdbId, title) {
 async function titleOffers(tmdbId, title) {
   const key = `${watchRegion()}:${tmdbId}`
   const cached = offersCache.get(key)
-  if (cached && Date.now() - cached.at < (cached.failed ? ERROR_TTL_MS : OFFER_TTL_MS)) return cached.offers
+  if (cached && Date.now() - cached.at < (cached.failed ? ERROR_TTL_MS : OFFER_TTL_MS)) {
+    noteCacheHit('play-links')
+    return cached.offers
+  }
 
+  noteCacheMiss('play-links')
   let offers = null
   let failure = null
   try {

@@ -630,6 +630,7 @@ export function addServiceProfile(kind, input, actor) {
     profileName: String(rawName).trim() || `Profile ${profileId}`,
     rootFolder,
     isDefault,
+    enabled: input.enabled !== false,
   })
 
   saveServiceProfiles(kind, list)
@@ -746,6 +747,53 @@ export function updateSettings(input, actor) {
   if (input.googleBooksApiKey !== undefined) {
     entries['books.googleApiKey'] = String(input.googleBooksApiKey ?? '').trim()
   }
+
+  if (input.discover) {
+    const discover = input.discover
+    const languages = (value) =>
+      [...new Set([].concat(value ?? []).map((code) => String(code).trim().toLowerCase()).filter((code) => /^[a-z]{2}$/.test(code)))].join(',')
+
+    if (discover.displayLanguage !== undefined) {
+      const code = String(discover.displayLanguage ?? '').trim().toLowerCase()
+      entries['discover.displayLanguage'] = /^[a-z]{2}$/.test(code) ? code : 'en'
+    }
+    if (discover.region !== undefined) {
+      const region = String(discover.region ?? '').trim().toUpperCase()
+      entries['discover.region'] = /^[A-Z]{2}$/.test(region) ? region : ''
+    }
+    if (discover.languages !== undefined) entries['discover.languages'] = languages(discover.languages)
+    for (const [field, key] of [
+      ['hideAvailable', 'discover.hideAvailable'],
+      ['hideBlocklisted', 'discover.hideBlocklisted'],
+      ['hideRequested', 'discover.hideRequested'],
+    ]) {
+      if (discover[field] !== undefined) entries[key] = discover[field] ? 'true' : 'false'
+    }
+  }
+
+  if (input.blocklist) {
+    const blocklist = input.blocklist
+    if (blocklist.region !== undefined) {
+      const region = String(blocklist.region ?? '').trim().toUpperCase()
+      entries['blocklist.region'] = /^[A-Z]{2}$/.test(region) ? region : ''
+    }
+    if (blocklist.languages !== undefined) {
+      const codes = [].concat(blocklist.languages ?? [])
+        .map((code) => String(code).trim().toLowerCase())
+        .filter((code) => /^[a-z]{2}$/.test(code))
+      entries['blocklist.languages'] = [...new Set(codes)].join(',')
+    }
+    if (blocklist.tags !== undefined) {
+      const tags = [].concat(blocklist.tags ?? [])
+        .flatMap((value) => String(value).split(/[,\n]/))
+        .map((tag) => tag.trim())
+        .filter(Boolean)
+      entries['blocklist.tags'] = [...new Set(tags)].join(',')
+    }
+    if (blocklist.limitPerTag !== undefined) {
+      entries['blocklist.limitPerTag'] = String(Math.min(200, Math.max(1, Number(blocklist.limitPerTag ?? 50) || 50)))
+    }
+  }
   if (input.bookApp !== undefined) {
     entries['books.app'] = input.bookApp === 'shelfarr' ? 'shelfarr' : 'readarr'
   }
@@ -805,6 +853,12 @@ export function updateSettings(input, actor) {
     if (plex.importWatchlist !== undefined) {
       entries['plex.importWatchlist'] = plex.importWatchlist ? 'true' : 'false'
     }
+    if (plex.libraries !== undefined) {
+      entries['plex.libraries'] = [].concat(plex.libraries ?? [])
+        .map((key) => String(key).trim())
+        .filter(Boolean)
+        .join(',')
+    }
   }
 
   if (input.notifications) {
@@ -845,6 +899,27 @@ export function updateSettings(input, actor) {
         .map((value) => String(value).trim())
         .filter(Boolean)
       entries[`services.${kind}.qualityProfiles`] = [...new Set(profiles)].join('\n')
+    }
+
+    if (service.libraries !== undefined) {
+      entries[`services.${kind}.libraries`] = [].concat(service.libraries ?? [])
+        .map((value) => String(value).trim())
+        .filter(Boolean)
+        .join('\n')
+    }
+  }
+
+  // The on/off switches on the profile bubbles post one list of "kind:name"
+  // keys. Profiles not in the list are switched off.
+  if (input.profileToggles !== undefined) {
+    const toggles = new Set([].concat(input.profileToggles ?? []).map(String))
+    for (const kind of ['sonarr', 'radarr', 'readarr']) {
+      const profiles = serviceProfiles(kind)
+      if (!profiles.length) continue
+      saveServiceProfiles(
+        kind,
+        profiles.map((profile) => ({ ...profile, enabled: toggles.has(`${kind}:${profile.name}`) }))
+      )
     }
   }
 
