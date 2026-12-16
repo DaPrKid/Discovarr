@@ -637,9 +637,49 @@ export async function fetchShelfarrLibrary() {
     .filter((book) => !chosen.length || chosen.includes(book.mediaType))
 }
 
-/** A title without its series bracket, the way the lookups compare it. */
+const EDITION_WORD =
+  /\b(?:revised|updated|expanded|anniversary|deluxe|special|collector'?s?|illustrated|unabridged|abridged|reissue|reprint|edition|editions|tie[-\s]?in)\b/i
+
+/**
+ * A title without edition notes, series brackets or a long subtitle, the way
+ * lookups need it. "Fierce Conversations (Revised and Updated): A Long
+ * Subtitle" becomes "Fierce Conversations".
+ */
 function bareTitle(title) {
-  return String(title ?? '').replace(/\s*\([^)]*\)\s*$/, '').trim() || String(title ?? '')
+  const raw = String(title ?? '').replace(/\s+/g, ' ').trim()
+  if (!raw) return ''
+
+  const hadNote = /\([^)]*\)|\[[^\]]*\]/.test(raw)
+  let text = raw
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([:–—])/g, '$1')
+    .trim()
+
+  // A series volume prefix keeps the volume title after the colon.
+  const volume = text.match(/^([^:]+?#\s*\d+)\s*:\s*(.+)$/)
+  if (volume) {
+    text = EDITION_WORD.test(volume[2])
+      ? volume[1].replace(/\s*#\s*\d+\s*$/, '').trim()
+      : volume[2].trim()
+  } else {
+    const sep = text.match(/^(.+?)(?:\s*[:–—]\s*|\s+-\s+)(.+)$/)
+    if (sep) {
+      const subtitle = sep[2].trim()
+      const words = subtitle.split(/\s+/).filter(Boolean).length
+      if (EDITION_WORD.test(subtitle) || hadNote || words > 4) text = sep[1].trim()
+    }
+  }
+
+  return text || raw
+}
+
+/** The author of one Shelfarr lookup row, as a comparable key. */
+function shelfarrAuthorKey(entry) {
+  const raw = entry.authorName ?? entry.author ?? entry.authors
+  const first = Array.isArray(raw) ? raw[0] : raw
+  const name = first && typeof first === 'object' ? first.authorName ?? first.name : first
+  return matchKey(name)
 }
 
 /** The Shelfarr search row that names this book and, when it says so, author. */
@@ -653,15 +693,26 @@ function pickShelfarrWork(answer, media) {
         : []
 
   const wanted = matchKey(bareTitle(media.title))
+  const full = matchKey(media.title)
   const author = matchKey(String(media.author ?? '').split(',')[0])
   const withId = list.filter((entry) => entry.foreignId ?? entry.foreign_id ?? entry.work_id)
-  const sameTitle = withId.filter((entry) => matchKey(entry.title) === wanted)
 
-  const byAuthor = sameTitle.find(
-    (entry) => !author || matchKey(entry.authorName ?? entry.author ?? entry.authors) === author
-  )
+  const withAuthor = (matches) => {
+    if (!matches.length) return null
+    if (!author) return matches[0]
+    const right = matches.find((entry) => shelfarrAuthorKey(entry) === author)
+    if (right) return right
+    // A row without an author can still be used; a wrong author cannot win.
+    return matches.find((entry) => !shelfarrAuthorKey(entry)) ?? null
+  }
 
-  return byAuthor ?? sameTitle[0] ?? null
+  const exact = withId.filter((entry) => matchKey(entry.title) === full)
+  const base = withId.filter((entry) => {
+    const title = matchKey(entry.title)
+    return title === wanted || matchKey(bareTitle(entry.title)) === wanted
+  })
+
+  return withAuthor(exact) ?? withAuthor(base) ?? null
 }
 
 /**

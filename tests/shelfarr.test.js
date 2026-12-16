@@ -40,6 +40,8 @@ const shelfarr = await listen((req, res) => {
         { foreignId: 'OL_OTHER', title: 'Dune Messiah', authorName: 'Brian Herbert', authorKey: 'OL_OTHER_A' },
         { foreignId: 'OL1W', title: 'Dune Messiah', authorName: 'Frank Herbert', authorKey: 'OL1W_A' },
         { foreignId: 'OL_DUP', title: 'Dune', authorName: 'Frank Herbert', authorKey: 'OL1W_A', alreadyAdded: true },
+        { foreignId: 'OL_FIERCE_OTHER', title: 'Fierce Conversations', authorName: 'Another Writer', authorKey: 'OL_FIERCE_OTHER_A' },
+        { foreignId: 'OL_FIERCE', title: 'Fierce Conversations', authorName: 'Susan Scott', authorKey: 'OL_FIERCE_A' },
       ])
     }
 
@@ -178,6 +180,53 @@ test('an approved book is added to Shelfarr with an immediate search', async () 
     mediaType: 'ebook',
     searchNow: true,
   })
+})
+
+test('Shelfarr lookup uses the base title and right author for an edition with a long subtitle', async () => {
+  shelfarrOn()
+  log.books.length = 0
+  log.lookups.length = 0
+
+  const result = await dispatchToService(
+    {
+      id: -10,
+      mediaType: 'book',
+      tmdbId: -10,
+      title: 'Fierce Conversations (Revised and Updated): Achieving Success at Work and in Life One Conversation at a Time',
+      author: 'Susan Scott',
+    },
+    null
+  )
+
+  assert.equal(result.dispatched, true)
+  assert.equal(result.externalId, 42)
+  assert.equal(log.lookups[0], 'Fierce Conversations Susan Scott')
+  assert.equal(log.books[0].foreignId, 'OL_FIERCE')
+  assert.equal(log.books[0].title, 'Fierce Conversations')
+  assert.equal(log.books[0].authorName, 'Susan Scott')
+})
+
+test('Shelfarr lookup rejects a base-title match when only a different author is returned', async () => {
+  shelfarrOn()
+  log.books.length = 0
+  log.lookups.length = 0
+
+  await assert.rejects(
+    dispatchToService(
+      {
+        id: -11,
+        mediaType: 'book',
+        tmdbId: -11,
+        title: 'Fierce Conversations (Revised and Updated): Achieving Success at Work and in Life One Conversation at a Time',
+        author: 'Nobody Else',
+      },
+      null
+    ),
+    /Shelfarr could not find/
+  )
+
+  assert.equal(log.lookups[0], 'Fierce Conversations Nobody Else')
+  assert.equal(log.books.length, 0)
 })
 
 test('an audiobook goes to Shelfarr as an audiobook', async () => {
