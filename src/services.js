@@ -343,6 +343,13 @@ export function matchKey(value) {
     .trim()
 }
 
+/** A title key that ignores a leading article: "The Wild Robot" matches "Wild Robot". */
+export function titleMatchKey(value) {
+  const key = matchKey(value)
+  const withoutArticle = key.replace(/^(?:the|a|an)\s+/, '')
+  return withoutArticle || key
+}
+
 /** A stable negative id for a row that has no TMDB or *arr id of its own. */
 export function hashId(value) {
   let hash = 0x811c9dc5
@@ -692,8 +699,8 @@ function pickShelfarrWork(answer, media) {
         ? answer.works
         : []
 
-  const wanted = matchKey(bareTitle(media.title))
-  const full = matchKey(media.title)
+  const wanted = titleMatchKey(bareTitle(media.title))
+  const full = titleMatchKey(media.title)
   const author = matchKey(String(media.author ?? '').split(',')[0])
   const withId = list.filter((entry) => entry.foreignId ?? entry.foreign_id ?? entry.work_id)
 
@@ -706,10 +713,10 @@ function pickShelfarrWork(answer, media) {
     return matches.find((entry) => !shelfarrAuthorKey(entry)) ?? null
   }
 
-  const exact = withId.filter((entry) => matchKey(entry.title) === full)
+  const exact = withId.filter((entry) => titleMatchKey(entry.title) === full)
   const base = withId.filter((entry) => {
-    const title = matchKey(entry.title)
-    return title === wanted || matchKey(bareTitle(entry.title)) === wanted
+    const title = titleMatchKey(entry.title)
+    return title === wanted || titleMatchKey(bareTitle(entry.title)) === wanted
   })
 
   return withAuthor(exact) ?? withAuthor(base) ?? null
@@ -1018,11 +1025,11 @@ export async function heldInService(media) {
   if (shelfarr.enabled && shelfarr.configured) {
     try {
       const books = await fetchShelfarrLibrary()
-      const wanted = matchKey(title)
+      const wanted = titleMatchKey(title)
       const writer = matchKey(author)
       const found = books.some(
         (book) =>
-          matchKey(bareTitle(book.title)) === wanted &&
+          titleMatchKey(bareTitle(book.title)) === wanted &&
           (!writer || !book.author || matchKey(book.author) === writer)
       )
       if (found) return SHELFARR_LABEL

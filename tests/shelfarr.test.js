@@ -11,6 +11,7 @@ const dataDir = mkdtempSync(join(tmpdir(), 'discovarr-shelfarr-'))
 process.env.DATABASE_FILE = join(dataDir, 'db.sqlite')
 
 const log = { lookups: [], books: [], monitors: [] }
+let includeRobotOnShelf = false
 
 function listen(handler) {
   const server = createServer(handler)
@@ -42,6 +43,7 @@ const shelfarr = await listen((req, res) => {
         { foreignId: 'OL_DUP', title: 'Dune', authorName: 'Frank Herbert', authorKey: 'OL1W_A', alreadyAdded: true },
         { foreignId: 'OL_FIERCE_OTHER', title: 'Fierce Conversations', authorName: 'Another Writer', authorKey: 'OL_FIERCE_OTHER_A' },
         { foreignId: 'OL_FIERCE', title: 'Fierce Conversations', authorName: 'Susan Scott', authorKey: 'OL_FIERCE_A' },
+        { foreignId: 'OL_ROBOT', title: 'Wild Robot on the Island', authorName: 'Peter Brown', authorKey: 'OL_ROBOT_A' },
       ])
     }
 
@@ -85,6 +87,19 @@ const shelfarr = await listen((req, res) => {
             status: 'available',
             hasFile: true,
           },
+          ...(includeRobotOnShelf
+            ? [{
+                id: 44,
+                foreign_id: 'OL_ROBOT',
+                title: 'Wild Robot on the Island',
+                author_name: 'Peter Brown',
+                media_type: 'ebook',
+                overview: 'Roz the robot finds a new island home.',
+                release_date: '2025-01-01',
+                status: 'available',
+                hasFile: true,
+              }]
+            : []),
         ])
       }
       return json(res, 200, [])
@@ -204,6 +219,45 @@ test('Shelfarr lookup uses the base title and right author for an edition with a
   assert.equal(log.books[0].foreignId, 'OL_FIERCE')
   assert.equal(log.books[0].title, 'Fierce Conversations')
   assert.equal(log.books[0].authorName, 'Susan Scott')
+})
+
+test('Shelfarr lookup matches a book whose title drops the leading article', async () => {
+  shelfarrOn()
+  log.books.length = 0
+  log.lookups.length = 0
+
+  const result = await dispatchToService(
+    {
+      id: -12,
+      mediaType: 'book',
+      tmdbId: -12,
+      title: 'The Wild Robot on the Island',
+      author: 'Peter Brown',
+    },
+    null
+  )
+
+  assert.equal(result.dispatched, true)
+  assert.equal(result.externalId, 42)
+  assert.equal(log.lookups[0], 'The Wild Robot on the Island Peter Brown')
+  assert.equal(log.books[0].foreignId, 'OL_ROBOT')
+  assert.equal(log.books[0].title, 'Wild Robot on the Island')
+  assert.equal(log.books[0].authorName, 'Peter Brown')
+})
+
+test('a Shelfarr copy that drops the leading article counts as held', async () => {
+  shelfarrOn()
+  includeRobotOnShelf = true
+  try {
+    const held = await heldInService({
+      mediaType: 'book',
+      title: 'The Wild Robot on the Island',
+      author: 'Peter Brown',
+    })
+    assert.equal(held, 'Shelfarr')
+  } finally {
+    includeRobotOnShelf = false
+  }
 })
 
 test('Shelfarr lookup rejects a base-title match when only a different author is returned', async () => {
@@ -339,6 +393,44 @@ test('a book Shelfarr has filed is marked available and its request closes', asy
   assert.ok(imported, 'a Shelfarr book Discovarr did not know should be imported')
   assert.equal(imported.status, MediaStatus.AVAILABLE)
   assert.equal(imported.author, 'Ursula K. Le Guin')
+})
+
+test('a request whose title drops the leading article is completed by the Shelfarr sync', async () => {
+  shelfarrOn()
+  includeRobotOnShelf = true
+  try {
+    const store = await import('../src/db.js')
+    const { syncLibrary } = await import('../src/sync.js')
+
+    const media = store.upsertTmdbMedia({
+      tmdbId: -4343,
+      mediaType: 'book',
+      title: 'The Wild Robot on the Island',
+      author: 'Peter Brown',
+      releaseDate: '2025-01-01',
+      genres: [],
+    })
+    store.setMediaStatus(media.id, MediaStatus.PROCESSING)
+
+    const user = store.createUser({
+      email: 'robot@example.com',
+      username: 'robotreader',
+      password: 'robotpass',
+    })
+    const request = store.createRequest({
+      mediaId: media.id,
+      userId: user.id,
+      status: MediaRequestStatus.APPROVED,
+      seasons: null,
+    })
+
+    const result = await syncLibrary()
+    assert.equal(result.ok, true, result.summary?.errors?.join(' | '))
+    assert.equal(store.getMedia(media.id).status, MediaStatus.AVAILABLE)
+    assert.equal(store.getRequestById(request.id).status, MediaRequestStatus.COMPLETED)
+  } finally {
+    includeRobotOnShelf = false
+  }
 })
 
 test('the Books panel saves Shelfarr and switches Readarr off', async () => {

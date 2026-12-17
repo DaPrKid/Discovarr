@@ -1,7 +1,7 @@
 import { MediaRequestStatus, MediaStatus, MediaType } from './constants.js'
 import * as store from './db.js'
 import { pushLater } from './push.js'
-import { fetchLibrary, fetchShelfarrLibrary, hashId, matchKey, serviceSummary } from './services.js'
+import { fetchLibrary, fetchShelfarrLibrary, hashId, matchKey, serviceSummary, titleMatchKey } from './services.js'
 
 let running = false
 let lastRun = null
@@ -196,13 +196,13 @@ function findShelfarrMedia(item) {
   const byId = store.getMediaByExternalId(item.shelfarrId, item.mediaType)
   if (byId) return byId
 
-  const wanted = matchKey(item.title)
+  const wanted = titleMatchKey(item.title)
   if (!wanted) return null
 
   const author = matchKey(String(item.author ?? '').split(',')[0])
   const candidates = store
     .listMedia({ type: item.mediaType })
-    .filter((media) => matchKey(media.title) === wanted)
+    .filter((media) => titleMatchKey(media.title) === wanted)
 
   if (candidates.length === 0) return null
   if (!author) return candidates[0]
