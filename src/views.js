@@ -316,6 +316,175 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
     <main class="page">${body}</main>
     <div class="hover-card" id="hover-card" hidden></div>
     <script>
+      // Muted inline trailers: the hero carousel and the title page share one
+      // player that clears captions and toggles sound.
+      ;(function () {
+        var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+        function send(frame, func, args) {
+          if (!frame || !frame.contentWindow) return
+          try {
+            frame.contentWindow.postMessage(
+              JSON.stringify({ event: 'command', func: func, args: args || [] }),
+              '*'
+            )
+          } catch (error) {}
+        }
+
+        function clearCaptions(frame) {
+          ;['captions', 'cc'].forEach(function (name) {
+            send(frame, 'unloadModule', [name])
+          })
+          send(frame, 'setOption', ['captions', 'track', {}])
+        }
+
+        function loadFrame(frame) {
+          if (!frame || frame.src) return
+          var src = frame.dataset.src || ''
+          if (!src) return
+          frame.src = src + '&origin=' + encodeURIComponent(window.location.origin)
+        }
+
+        function createTrailer(frame, button, onReady) {
+          var captionTimer = null
+          var player = {
+            play: function () {
+              loadFrame(frame)
+              send(frame, 'playVideo')
+              clearCaptions(frame)
+              if (captionTimer) clearInterval(captionTimer)
+              captionTimer = setInterval(function () { clearCaptions(frame) }, 2000)
+            },
+            pause: function () {
+              send(frame, 'mute')
+              send(frame, 'pauseVideo')
+              if (captionTimer) {
+                clearInterval(captionTimer)
+                captionTimer = null
+              }
+              if (button) {
+                button.setAttribute('aria-pressed', 'false')
+                button.textContent = '🔇 Sound off'
+              }
+            }
+          }
+          frame.addEventListener('load', function () {
+            frame.classList.add('is-ready')
+            clearCaptions(frame)
+            setTimeout(function () { clearCaptions(frame) }, 700)
+            setTimeout(function () { clearCaptions(frame) }, 1800)
+            if (onReady) onReady(player)
+          })
+          if (button) {
+            button.addEventListener('click', function () {
+              var on = button.getAttribute('aria-pressed') !== 'true'
+              button.setAttribute('aria-pressed', on ? 'true' : 'false')
+              button.textContent = on ? '🔊 Sound on' : '🔇 Sound off'
+              send(frame, on ? 'unMute' : 'mute')
+            })
+          }
+          return player
+        }
+
+        // Hero carousel: cycles through trending titles, plays the active
+        // trailer, and pauses for hover, focus, a hidden tab or reduced motion.
+        var hero = document.querySelector('[data-hero]')
+        if (hero) {
+          var slides = Array.prototype.slice.call(hero.querySelectorAll('[data-hero-slide]'))
+          var dots = Array.prototype.slice.call(hero.querySelectorAll('[data-hero-dot]'))
+          var index = 0
+          var timer = null
+          var players = slides.map(function (slide, i) {
+            var frame = slide.querySelector('[data-hero-video]')
+            if (!frame) return null
+            return createTrailer(frame, slide.querySelector('[data-hero-sound]'), function (player) {
+              if (i === index && !document.hidden) player.play()
+            })
+          })
+
+          var show = function (next) {
+            var target = (next + slides.length) % slides.length
+            if (target !== index && players[index]) players[index].pause()
+            index = target
+            slides.forEach(function (slide, i) {
+              var active = i === index
+              slide.classList.toggle('is-active', active)
+              slide.setAttribute('aria-hidden', active ? 'false' : 'true')
+            })
+            dots.forEach(function (dot, i) {
+              var active = i === index
+              dot.classList.toggle('is-active', active)
+              dot.setAttribute('aria-current', active ? 'true' : 'false')
+            })
+            if (players[index]) players[index].play()
+          }
+
+          var stop = function () {
+            if (timer) clearTimeout(timer)
+            timer = null
+          }
+
+          var start = function () {
+            if (reduce || timer) return
+            var dwell = players[index] ? 20000 : 8000
+            timer = setTimeout(function () {
+              timer = null
+              show(index + 1)
+              start()
+            }, dwell)
+          }
+
+          var prev = hero.querySelector('[data-hero-prev]')
+          var next = hero.querySelector('[data-hero-next]')
+          if (prev) prev.addEventListener('click', function () { show(index - 1); stop(); start() })
+          if (next) next.addEventListener('click', function () { show(index + 1); stop(); start() })
+          dots.forEach(function (dot, i) {
+            dot.addEventListener('click', function () { show(i); stop(); start() })
+          })
+          hero.addEventListener('mouseenter', stop)
+          hero.addEventListener('mouseleave', start)
+          hero.addEventListener('focusin', stop)
+          hero.addEventListener('focusout', function (event) {
+            if (!hero.contains(event.relatedTarget)) start()
+          })
+          document.addEventListener('visibilitychange', function () {
+            var player = players[index]
+            if (!player) return
+            if (document.hidden) {
+              stop()
+              player.pause()
+            } else {
+              player.play()
+              start()
+            }
+          })
+          if (slides.length) {
+            show(0)
+            start()
+          }
+        }
+
+        // Title page trailer: the same player, loaded straight away.
+        var detail = document.querySelector('[data-detail-trailer]')
+        if (detail) {
+          var detailFrame = detail.querySelector('[data-detail-video]')
+          if (detailFrame) {
+            var detailPlayer = createTrailer(
+              detailFrame,
+              detail.querySelector('[data-detail-sound]'),
+              function (player) {
+                if (!document.hidden) player.play()
+              }
+            )
+            loadFrame(detailFrame)
+            document.addEventListener('visibilitychange', function () {
+              if (document.hidden) detailPlayer.pause()
+              else detailPlayer.play()
+            })
+          }
+        }
+      })()
+
       // Profile dialogs and "where to watch" toggles: tiny, no dependencies.
       document.addEventListener('click', (event) => {
         // Destructive buttons ask first through data-confirm: a nonce-based

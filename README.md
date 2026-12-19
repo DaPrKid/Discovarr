@@ -11,6 +11,23 @@ It is a self-contained implementation inspired by the domain model of
 `season` entities, the same numeric lifecycle statuses, and a similar
 `/api/v1/...` API surface. No Seerr code is vendored.
 
+## New in version 2.1
+
+- **Cinematic redesign** — a glass top bar and phone tab bar, a gradient
+  backdrop, pill tabs and buttons, rounded glass panels, and refreshed tables,
+  dialogs and forms across every page, including Settings and sign-in.
+- **One card system** — film, series and book cards share the same full-bleed
+  poster, glass body, hover lift and aligned action row. The Books page uses the
+  same grid, with a glass header above it.
+- **Discover hero carousel** — the first page of Discover leads with up to five
+  trending films and series, their artwork and overview, and a muted looping
+  trailer with a sound toggle. It pauses on hover, focus or a hidden tab and
+  stops moving under reduced motion. Search, filters and later pages keep the
+  plain grid.
+- **Inline trailers on title pages** — film, series and library media pages play
+  the TMDB trailer in the page with a sound toggle and captions off, and keep
+  the YouTube link. Trailer lookups are cached.
+
 ## New in version 2.0
 
 - **Books and audiobooks** — a **Books** tab built like Discover: a **Browse**
@@ -84,7 +101,7 @@ is **public**, like this repository, so `docker pull` needs no login — which i
 also what lets an Unraid Community Apps install pull it with no credentials.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.0.0
+docker pull ghcr.io/daprkid/discovarr:2.1.0
 ```
 
 Tags are the bare version (`0.3.0`), `latest` for `main` pushes, manual runs on
@@ -116,12 +133,12 @@ verbatim with the version swapped, which is why the port, PUID/PGID and volume
 appear here as on the first install.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.0.0
+docker pull ghcr.io/daprkid/discovarr:2.1.0
 docker stop discovarr && docker rm discovarr
 docker run -d --name discovarr --restart unless-stopped \
   -p 5057:5057 -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  ghcr.io/daprkid/discovarr:2.0.0
+  ghcr.io/daprkid/discovarr:2.1.0
 ```
 
 Nothing in `/data` is touched between versions; if a release ever needs a
@@ -133,7 +150,8 @@ takes a copy of the old one first if you want it. **2.0.0** adds the book catalo
 and the book sync: a 1.2.x database moves to schema 9 on first start, and
 existing films, series, requests and settings stay in place. Existing non-admin
 accounts need the new **Request books** permission ticked by an administrator
-before they can request a book.
+before they can request a book. **2.1.0** changes only the interface: the schema
+stays at 9, so no data moves.
 
 ### First run
 
@@ -315,7 +333,7 @@ anonymous pull on every release, so the install cannot break silently.
   from another machine — can be restored in place. A restore saves the database
   it replaces first, and leaves sign-in sessions alone so nobody is signed out.
   Treat a snapshot like a password: it holds the API keys and the SMTP password.
-- **Trailers** — a title page links to its YouTube trailer when TMDB has one.
+- **Trailers** — the Discover hero and title pages play a muted YouTube trailer in the page with a sound toggle and captions off. A title page still links to YouTube when TMDB has one.
 - **API tokens** — create a named token in Settings → General → Your API tokens and call `/api/v1/…` with
   `Authorization: Bearer <token>`. The token is shown once, stored only as a
   SHA-256 hash, records its last use, and can be revoked without touching your
@@ -552,7 +570,7 @@ without manual `chown`:
 docker run -d --name discovarr -p 5060:5057 \
   -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  --restart unless-stopped ghcr.io/daprkid/discovarr:2.0.0
+  --restart unless-stopped ghcr.io/daprkid/discovarr:2.1.0
 ```
 
 If you prefer to run the process without root at all, start the container with

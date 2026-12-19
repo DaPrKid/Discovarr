@@ -226,11 +226,29 @@ test('the collection page ticks only the films that are missing', async () => {
   assert.match(html, /2 film\(s\)/)
 })
 
-test('a title page links to its trailer', async () => {
+test('a title page plays its trailer inline with a sound toggle', async () => {
   const html = await (await get('/title/movie/888')).text()
 
+  assert.match(html, /class="detail-trailer"/)
+  assert.match(html, /class="detail-video"/)
+  assert.match(html, /youtube-nocookie\.com\/embed\/abc123\?[^"]*autoplay=1[^"]*mute=1/)
+  assert.match(html, /data-detail-sound/)
   assert.match(html, /Watch trailer/)
   assert.match(html, /youtube\.com\/watch\?v=abc123/)
+})
+
+test('a library media page shows the same inline trailer', async () => {
+  const imported = await postForm('/media/import', { tmdbId: '888', mediaType: 'movie', returnTo: '/' })
+  assert.equal(imported.status, 303)
+  const saved = await get('/title/movie/888')
+  assert.equal(saved.status, 303, 'the imported title now has a library page')
+  const mediaId = /\/media\/(\d+)/.exec(String(saved.headers.get('location')))?.[1]
+  assert.ok(mediaId, 'the saved title should redirect to its media page')
+
+  const html = await (await get(`/media/${mediaId}`)).text()
+  assert.match(html, /class="detail-trailer"/)
+  assert.match(html, /youtube-nocookie\.com\/embed\/abc123\?[^"]*autoplay=1[^"]*mute=1/)
+  assert.match(html, /data-detail-sound/)
 })
 
 test('an API token authenticates the API and can be revoked', async () => {

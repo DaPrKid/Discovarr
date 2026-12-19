@@ -1017,6 +1017,28 @@ function browseUnavailable(what) {
     </section>`
 }
 
+const HERO_LIMIT = 5
+
+/** The first few films or series on a Discover page, for the hero carousel. */
+function heroPicks(items) {
+  return items
+    .filter(({ item, local }) => {
+      const mediaType = local?.mediaType ?? item?.mediaType
+      return mediaType === MediaType.MOVIE || mediaType === MediaType.TV
+    })
+    .slice(0, HERO_LIMIT)
+}
+
+/** A YouTube key safe to put in the embed URL. */
+function trailerKeyOf(trailer) {
+  return trailer?.key ? String(trailer.key).replace(/[^A-Za-z0-9_-]/g, '') : ''
+}
+
+/** The muted, looping inline player shared by the hero and the title pages. */
+function trailerIframe({ key, title, className, attr }) {
+  return `<iframe class="${className}" ${attr} data-src="https://www.youtube-nocookie.com/embed/${escapeHtml(key)}?autoplay=1&amp;mute=1&amp;controls=0&amp;rel=0&amp;playsinline=1&amp;iv_load_policy=3&amp;cc_load_policy=3&amp;modestbranding=1&amp;loop=1&amp;playlist=${escapeHtml(key)}&amp;enablejsapi=1" title="${escapeHtml(title)} trailer" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" tabindex="-1" aria-hidden="true"></iframe>`
+}
+
 function discoverBody({
   user,
   type,
@@ -1031,6 +1053,7 @@ function discoverBody({
   filters = null,
   collections = null,
   badges = new Map(),
+  trailers = new Map(),
 }) {
   const tabs = [
     ['all', 'All'],
@@ -1084,6 +1107,93 @@ function discoverBody({
 
   const narrowed = filtered && filters?.collections ? ' Only collections that match these filters.' : ''
 
+  // A cinematic hero gives the Discover page a streaming-service front door.
+  // It cycles through the first few trending films and series on the unfiltered
+  // first page. Search results, filters and deeper pages keep the full grid.
+  // Every featured title stays in the grid too, so card counts are unchanged.
+  const heroItems = !query && !filtered && page === 1 ? heroPicks(items) : []
+  let hero = ''
+  if (heroItems.length) {
+    const slides = heroItems
+      .map(({ item, local }, index) => {
+        const base = local ?? item
+        const heroTitle = base.title ?? item.title ?? ''
+        const heroType = base.mediaType ?? item.mediaType
+        const heroPoster = base.posterPath ?? item.posterPath ?? null
+        const heroBackdrop = base.backdropPath ?? item.backdropPath ?? null
+        const heroOverview = base.overview || item.overview || ''
+        const heroHref = base.id ? `/media/${base.id}` : `/title/${heroType}/${item.tmdbId}`
+        const artPath = heroBackdrop ?? heroPoster
+        const remoteArt = typeof artPath === 'string' && /^https?:\/\//i.test(artPath)
+        const heroArt = artPath
+          ? remoteArt
+            ? artPath
+            : artwork(artPath, heroBackdrop ? 'w780' : 'w500')
+          : null
+        const heroMeta = [
+          heroType === MediaType.TV ? 'Series' : 'Movie',
+          String(base.releaseDate ?? item.releaseDate ?? '').slice(0, 4),
+          base.runtime ? `${base.runtime} min` : null,
+          ...(base.genres ?? item.genres ?? []).slice(0, 3),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        const tmdbId = item.tmdbId ?? local?.tmdbId
+        const trailer = tmdbId ? trailers.get(cardKey(heroType, tmdbId)) : null
+        const trailerKey = trailerKeyOf(trailer)
+        const active = index === 0
+
+        return `<article class="hero-slide${active ? ' is-active' : ''}" data-hero-slide role="group" aria-hidden="${active ? 'false' : 'true'}" aria-roledescription="slide" aria-label="${index + 1} of ${heroItems.length}">
+          ${heroArt ? `<div class="hero-art" aria-hidden="true" style="background-image: url('${escapeHtml(heroArt)}')"></div>` : ''}
+          ${
+            trailerKey
+              ? trailerIframe({ key: trailerKey, title: heroTitle, className: 'hero-video', attr: 'data-hero-video' })
+              : ''
+          }
+          <div class="hero-shade" aria-hidden="true"></div>
+          <div class="hero-copy">
+            <p class="hero-kicker">${source === 'tmdb' ? 'Trending now' : 'Featured in your library'}</p>
+            <h2>${escapeHtml(heroTitle)}</h2>
+            ${heroMeta ? `<p class="hero-meta">${escapeHtml(heroMeta)}</p>` : ''}
+            <p class="hero-overview">${escapeHtml(
+              heroOverview || 'Open the title page to see cast, seasons and where to watch.'
+            )}</p>
+            <div class="hero-actions">
+              <a class="btn" href="${escapeHtml(heroHref)}">View details</a>
+              ${
+                trailerKey
+                  ? `<button class="btn btn-ghost hero-trailer" type="button" data-hero-sound aria-pressed="false">🔇 Sound off</button>`
+                  : ''
+              }
+              <span class="hero-note">${source === 'tmdb' ? 'Trending on TMDB' : 'Ready to explore'}</span>
+            </div>
+          </div>
+        </article>`
+      })
+      .join('')
+
+    const controls =
+      heroItems.length > 1
+        ? `<div class="hero-controls">
+          <button class="hero-arrow" type="button" data-hero-prev aria-label="Previous trending title">‹</button>
+          <div class="hero-dots" aria-label="Choose a trending title">
+            ${heroItems
+              .map(({ item, local }, index) => {
+                const base = local ?? item
+                return `<button class="hero-dot${index === 0 ? ' is-active' : ''}" type="button" data-hero-dot="${index}" aria-label="Show ${escapeHtml(base.title ?? item.title ?? '')}" aria-current="${index === 0 ? 'true' : 'false'}"></button>`
+              })
+              .join('')}
+          </div>
+          <button class="hero-arrow" type="button" data-hero-next aria-label="Next trending title">›</button>
+        </div>`
+        : ''
+
+    hero = `<section class="hero" data-hero role="region" aria-roledescription="carousel" aria-label="${source === 'tmdb' ? 'Trending now' : 'Featured in your library'}">
+      ${slides}
+      ${controls}
+    </section>`
+  }
+
   return discoverLayout(
     '',
     `<div class="page-head discover-head">
@@ -1100,6 +1210,7 @@ function discoverBody({
       </form>
     </div>
     ${alert({ error })}
+    ${hero}
     ${query || filtered ? '' : `<div class="tabs">${tabLinks}</div>`}
     ${grid}
     ${
@@ -2918,11 +3029,26 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
       )}')"></div>`
     : ''
 
+  // The title page gets the same muted inline trailer the hero uses, with its
+  // own sound toggle. The still artwork stays behind it until the video loads.
+  const trailerKey = trailerKeyOf(trailer)
+  const trailerArtPath = backdropPath ?? entry.posterPath ?? details?.posterPath ?? null
+  const trailerArt = trailerArtPath ? artwork(trailerArtPath, backdropPath ? 'w780' : 'w500') : null
+  const detailTrailer = trailerKey
+    ? `<div class="detail-trailer" data-detail-trailer>
+        ${trailerArt ? `<div class="detail-trailer-art" aria-hidden="true" style="background-image: url('${escapeHtml(trailerArt)}')"></div>` : ''}
+        ${trailerIframe({ key: trailerKey, title: entry.title ?? 'Title', className: 'detail-video', attr: 'data-detail-video' })}
+        <div class="detail-trailer-shade" aria-hidden="true"></div>
+        <button class="btn btn-sm btn-ghost detail-sound" type="button" data-detail-sound aria-pressed="false">🔇 Sound off</button>
+      </div>`
+    : ''
+
   return `${backdrop}
     <a class="back" href="/">← Back to discover</a>
     ${alert({ notice, error })}
     <div class="detail-wrap${collection?.parts?.length ? ' has-collection' : ''}">
       <div class="detail-main">
+        ${detailTrailer}
         <section class="detail">
           ${poster({ ...entry, posterPath: entry.posterPath ?? details?.posterPath ?? null }, 'poster-lg')}
           <div class="detail-body">
@@ -3892,6 +4018,22 @@ export function registerPageRoutes(router) {
     // service costs the grid a badge rather than the page.
     const badges = await cardLinks(items.map(({ item }) => item))
 
+    // Hero trailers load only for the few titles the carousel can show, and
+    // stay cached so each Discover visit does not ask TMDB again.
+    const heroCandidates =
+      !filtered && !query && currentPage === 1 && source === 'tmdb'
+        ? heroPicks(items).map(({ item }) => item)
+        : []
+    const trailers = new Map()
+    if (heroCandidates.length) {
+      const found = await Promise.all(
+        heroCandidates.map((item) => trailerFor(item.mediaType, item.tmdbId))
+      )
+      heroCandidates.forEach((item, index) => {
+        if (found[index]?.key) trailers.set(cardKey(item.mediaType, item.tmdbId), found[index])
+      })
+    }
+
     render(res, 200, {
       title: 'Discover',
       user,
@@ -3910,6 +4052,7 @@ export function registerPageRoutes(router) {
         filters,
         collections,
         badges,
+        trailers,
       }),
     })
   })
@@ -4311,6 +4454,7 @@ export function registerPageRoutes(router) {
           streaming,
           remote,
           collection,
+          trailer: await trailerFor(media.mediaType, media.tmdbId),
         }),
       })
     } catch (error) {

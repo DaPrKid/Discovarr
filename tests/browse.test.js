@@ -97,8 +97,16 @@ before(async () => {
           media_type: 'movie',
           title: `Trending ${number}-${index}`,
           release_date: '2024-01-01',
+          ...(number === 1 && index === 0
+            ? { backdrop_path: '/hero.jpg', poster_path: '/hero-poster.jpg', overview: 'A hero overview.' }
+            : {}),
         })),
       }
+    } else if (/^\/3\/(movie|tv)\/\d+\/videos$/.test(url.pathname)) {
+      body =
+        url.pathname === '/3/movie/100/videos'
+          ? { results: [{ key: 'heroKey', site: 'YouTube', type: 'Trailer', name: 'Hero Trailer' }] }
+          : { results: [] }
     } else if (url.pathname === '/3/search/company') {
       body = {
         page: 1,
@@ -412,6 +420,15 @@ test('discover fills the grid and pages through trending titles', async () => {
   assert.equal((first.match(/class="media-card"/g) ?? []).length, 20)
   assert.match(first, /Page 1 of 3/)
   assert.match(first, /href="\/\?page=2"/)
+  assert.match(first, /class="hero"/)
+  assert.match(first, /\/img\/w780\/hero\.jpg/)
+  assert.doesNotMatch(first, /w1280/)
+  assert.equal((first.match(/class="hero-slide/g) ?? []).length, 5)
+  assert.match(first, /data-hero-next/)
+  assert.match(first, /data-hero-dot="4"/)
+  assert.match(first, /class="hero-video"/)
+  assert.match(first, /youtube-nocookie\.com\/embed\/heroKey\?[^"]*autoplay=1[^"]*mute=1/)
+  assert.match(first, /data-hero-sound/)
   // Discover shows the grid, not a filter panel: the filters live on the
   // networks, studios and genre pages.
   assert.doesNotMatch(first, /class="filter-rail"/)
@@ -419,6 +436,7 @@ test('discover fills the grid and pages through trending titles', async () => {
   const second = await (await page('/?page=2')).text()
   assert.match(second, /Trending 2-0/)
   assert.match(second, /Page 2 of 3/)
+  assert.doesNotMatch(second, /class="hero"/)
   assert.equal(lastRequest('/3/trending/all/week').query.page, '2')
 })
 

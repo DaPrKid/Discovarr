@@ -35,6 +35,7 @@ function contentSecurityPolicy(nonce) {
     // Book covers come from Google Books and Apple Books, which are not on
     // this host; https keeps them on an encrypted link.
     "img-src 'self' data: https:",
+    "frame-src https://www.youtube-nocookie.com https://www.youtube.com",
     "connect-src 'self'",
     `frame-ancestors ${config.frameAncestors}`,
   ].join('; ')

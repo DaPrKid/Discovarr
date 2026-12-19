@@ -833,14 +833,15 @@ export async function collectionsFor(items) {
   return collections
 }
 
-/** Everything one person page needs: biography plus every credited title. */
 /**
  * The best YouTube trailer for a title, or null. A missing or broken video list
  * must never break the page, so failures are swallowed.
  */
 export async function trailerFor(mediaType, tmdbId) {
   try {
-    const data = await tmdbGet(`/${mediaType}/${tmdbId}/videos`, {})
+    const data = await cachedJson(`videos:${mediaType}:${tmdbId}`, () =>
+      tmdbGet(`/${mediaType}/${tmdbId}/videos`, {})
+    )
     const videos = Array.isArray(data.results) ? data.results : []
     const pick =
       videos.find((video) => video.site === 'YouTube' && video.type === 'Trailer') ??
@@ -853,6 +854,7 @@ export async function trailerFor(mediaType, tmdbId) {
   }
 }
 
+/** Everything one person page needs: biography plus every credited title. */
 export async function personDetails(id) {
   const raw = await cachedJson(`person:${id}`, () =>
     tmdbGet(`/person/${id}`, { append_to_response: 'combined_credits' })
