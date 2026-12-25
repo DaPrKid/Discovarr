@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -229,4 +229,175 @@ test('the phone rules exist in the stylesheet', async () => {
   assert.match(css, /min-height: 44px/)
   assert.match(css, /\.table thead\s*\{\s*display: none/)
   assert.match(css, /\.cal-grid\s*\{\s*display: none/)
+})
+
+// Small stylesheet reader for the two static checks below. It returns every
+// style rule with the at-rules around it and its declarations.
+function parseCssRules(css) {
+  const source = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules = []
+  const stack = []
+  let start = 0
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === '{') {
+      stack.push(source.slice(start, i).trim())
+      start = i + 1
+    } else if (source[i] === '}') {
+      const prelude = stack.pop()
+      const body = source.slice(start, i)
+      start = i + 1
+      if (!prelude || prelude.startsWith('@')) continue
+      // Skip keyframes and font-face frames; keep rules inside @media etc.
+      if (!stack.every((outer) => /^@(media|supports|layer|container)\b/i.test(outer))) continue
+      rules.push({ selector: prelude, media: stack.slice(), decls: parseDeclarations(body) })
+    } else if (source[i] === ';' && stack.length === 0) {
+      start = i + 1
+    }
+  }
+  return rules
+}
+
+function parseDeclarations(body) {
+  return body
+    .split(';')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .flatMap((part) => {
+      const colon = part.indexOf(':')
+      if (colon < 0) return []
+      const prop = part.slice(0, colon).trim().toLowerCase()
+      const raw = part.slice(colon + 1).trim()
+      const important = /!\s*important$/i.test(raw)
+      return [{ prop, value: raw.replace(/!\s*important$/i, '').trim(), important }]
+    })
+}
+
+function readStylesheet() {
+  return readFileSync(join(projectRoot, 'public', 'styles.css'), 'utf8')
+}
+
+const NON_TEXT_TYPES = new Set([
+  'checkbox',
+  'radio',
+  'file',
+  'range',
+  'color',
+  'submit',
+  'button',
+  'reset',
+  'image',
+  'hidden',
+])
+const NON_TEXT_INPUT = /\[\s*type\s*=\s*['"]?(?:checkbox|radio|file|range|color|submit|button|reset|image|hidden)\b/i
+
+function isFormFieldSelector(selector) {
+  return selector.split(',').some((part) => {
+    if (NON_TEXT_INPUT.test(part)) return false
+    return /(?:^|[\s>+~(,])(input|select|textarea)(?=[^\w-]|$)/i.test(part.trim())
+  })
+}
+
+// Text fields the app renders: a new input type must join the phone rule too,
+// or iOS will zoom the page when it takes focus.
+function renderedInputTypes() {
+  const dir = join(projectRoot, 'src')
+  const types = new Set()
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.js')) continue
+    const source = readFileSync(join(dir, name), 'utf8')
+    for (const tag of source.matchAll(/<input\b([^>]*)>/g)) {
+      const attr = /\btype\s*=\s*["']([^"']*)["']/i.exec(tag[1])
+      if (!attr) {
+        types.add('text')
+        continue
+      }
+      const kind = attr[1].toLowerCase()
+      // Template types like ${type} only ever resolve to radio or checkbox.
+      if (/^[a-z-]+$/.test(kind) && !NON_TEXT_TYPES.has(kind)) types.add(kind)
+    }
+  }
+  return [...types].sort()
+}
+
+function selectorCoversField(selector, kind) {
+  const before = '(?:^|[\\s>+~(,])'
+  const pattern =
+    kind === 'select' || kind === 'textarea'
+      ? new RegExp(`${before}${kind}(?=[^\\w-]|$)`, 'i')
+      : new RegExp(`${before}input\\s*\\[\\s*type\\s*=\\s*['"]?${kind}['"]?\\s*\\]`, 'i')
+  return pattern.test(selector)
+}
+
+// Only px, rem and pt can be measured here. Any other unit (em, %, var(),
+// clamp()) returns null, so an important rule that uses it fails the check.
+function fontSizePx(value) {
+  const match = /^(\d*\.?\d+)(px|rem|pt)$/i.exec(value.trim())
+  if (!match) return null
+  const n = Number(match[1])
+  const unit = match[2].toLowerCase()
+  if (unit === 'px') return n
+  if (unit === 'pt') return n * (96 / 72)
+  return n * 16
+}
+
+test('touch screens cannot shrink form fields below 16px', () => {
+  const rules = parseCssRules(readStylesheet())
+
+  // The phone rule must win by importance: a normal declaration can be undone
+  // by any later rule, whatever its selector.
+  const coarseRules = rules.filter(
+    (rule) =>
+      rule.media.some((media) => /pointer\s*:\s*coarse/i.test(media)) &&
+      isFormFieldSelector(rule.selector) &&
+      rule.decls.some((decl) => {
+        if (decl.prop !== 'font-size' || !decl.important) return false
+        const px = fontSizePx(decl.value)
+        return px !== null && px >= 16
+      })
+  )
+  assert.ok(coarseRules.length > 0, 'expected a (pointer: coarse) rule with font-size: 16px !important')
+
+  const uncovered = [...renderedInputTypes(), 'select', 'textarea'].filter(
+    (kind) => !coarseRules.some((rule) => selectorCoversField(rule.selector, kind))
+  )
+  assert.deepEqual(uncovered, [], 'the coarse-pointer font rule must cover every text field the app renders')
+
+  // An !important declaration on a field outranks the coarse rule, so it must
+  // never set a size below 16px. The font shorthand also resets font-size.
+  const shrinkers = []
+  for (const rule of rules) {
+    if (!isFormFieldSelector(rule.selector)) continue
+    for (const decl of rule.decls) {
+      if (!decl.important) continue
+      if (decl.prop === 'font') shrinkers.push(`${rule.selector} -> font: ${decl.value} !important`)
+      if (decl.prop !== 'font-size') continue
+      const px = fontSizePx(decl.value)
+      if (px === null || px < 16) shrinkers.push(`${rule.selector} -> font-size: ${decl.value} !important`)
+    }
+  }
+  assert.deepEqual(
+    shrinkers,
+    [],
+    'no form field rule may force a size below 16px (use px or rem so it can be measured)'
+  )
+})
+
+test('backdrop-filter and -webkit-backdrop-filter always come as a pair', () => {
+  const problems = []
+  for (const rule of parseCssRules(readStylesheet())) {
+    const values = (prop) => rule.decls.filter((decl) => decl.prop === prop).map((decl) => decl.value)
+    const plain = values('backdrop-filter')
+    const webkit = values('-webkit-backdrop-filter')
+    for (const value of plain) {
+      if (!webkit.includes(value)) {
+        problems.push(`${rule.selector} -> backdrop-filter: ${value} has no -webkit- pair`)
+      }
+    }
+    for (const value of webkit) {
+      if (!plain.includes(value)) {
+        problems.push(`${rule.selector} -> -webkit-backdrop-filter: ${value} has no plain pair`)
+      }
+    }
+  }
+  assert.deepEqual(problems, [], 'add both properties with the same value in the same rule')
 })
