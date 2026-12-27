@@ -146,8 +146,9 @@ class DiscovarrClient(
         val value = path?.trim().orEmpty()
         return when {
             value.isEmpty() -> null
-            // Book covers are absolute covers.openlibrary.org URLs.
+            // Book covers are absolute URLs or /img/cover addresses on this server.
             value.startsWith("http://") || value.startsWith("https://") -> value
+            value.startsWith("/img/") -> baseUrl + value
             else -> baseUrl + "/img/w342/" + value.trimStart('/')
         }
     }

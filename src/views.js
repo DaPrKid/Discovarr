@@ -1551,11 +1551,16 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
           if (!items.length) return close()
           panel.innerHTML = items
             .map(function (entry, index) {
-              var thumb = entry.posterPath
-                ? '<img class="suggest-poster" src="/img/w92/' +
-                  escapeText(String(entry.posterPath).charAt(0) === '/'
-                    ? String(entry.posterPath).slice(1)
-                    : String(entry.posterPath)) +
+              var poster = entry.posterPath ? String(entry.posterPath) : ''
+              var directPoster =
+                poster.indexOf('http://') === 0 ||
+                poster.indexOf('https://') === 0 ||
+                poster.indexOf('/img/') === 0
+              var thumbSrc = directPoster
+                ? poster
+                : '/img/w92/' + (poster.charAt(0) === '/' ? poster.slice(1) : poster)
+              var thumb = poster
+                ? '<img class="suggest-poster" src="' + escapeText(thumbSrc) +
                   '" alt="" loading="lazy" />'
                 : '<span class="suggest-poster is-empty" aria-hidden="true"></span>'
               return (
@@ -2091,14 +2096,15 @@ export function alert({ notice, error } = {}) {
 // ---------------------------------------------------------------------------
 
 export function poster(media, extraClass = '') {
-  // TMDB paths are relative to /img; a Readarr cover is an absolute URL on
-  // Readarr's own host, so it is used as it arrived.
+  // TMDB paths are relative to /img; a book cover is an absolute URL or a
+  // same-host /img/cover address, so both are used as they arrived.
   const raw = media.posterPath
   const remote = typeof raw === 'string' && /^https?:\/\//i.test(raw)
-  const artwork = remote ? raw : imageUrl(raw, 'w342')
+  const coverProxy = typeof raw === 'string' && raw.startsWith('/img/cover')
+  const artwork = remote || coverProxy ? raw : imageUrl(raw, 'w342')
 
   if (artwork) {
-    const src = remote ? raw : `/img/w342/${String(raw).replace(/^\//, '')}`
+    const src = remote || coverProxy ? raw : `/img/w342/${String(raw).replace(/^\//, '')}`
     return `<div class="poster ${extraClass}">
       <img src="${escapeHtml(src)}" alt="${escapeHtml(media.title)} poster" loading="lazy" />
     </div>`

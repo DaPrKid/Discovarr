@@ -231,7 +231,12 @@ function applyShelfarrItemNow(item) {
       overview: item.overview,
       releaseDate: item.releaseDate,
       genres: [],
+      posterPath: item.posterPath ?? null,
     })
+
+  // A Shelfarr book that predates cover sync, or was matched by title, gains
+  // the cover Shelfarr reports without touching the rest of the row.
+  if (item.posterPath && !media.posterPath) store.setMediaArtwork(media.id, item.posterPath, null)
 
   // Keep Shelfarr's book id on the row so a later Send to Kindle can fetch
   // the file, including books matched by title rather than by id.

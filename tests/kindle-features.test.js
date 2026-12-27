@@ -17,6 +17,7 @@ const DUNE_BYTES = Buffer.from('DUNE EPUB BYTES FOR KINDLE\n')
 const BROKEN_BYTES = Buffer.from('BROKEN EPUB BYTES\n')
 const AUTO_BYTES = Buffer.from('AUTO ARRIVAL EPUB BYTES\n')
 const READARR_BYTES = Buffer.from('LOCAL READARR EPUB BYTES\n')
+const COVER_BYTES = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
 
 const shelfarrBooks = [
   {
@@ -29,6 +30,7 @@ const shelfarrBooks = [
     release_date: '1969-10-15',
     status: 'available',
     hasFile: true,
+    cover_url: 'https://covers.example/dune.jpg',
     files: [
       {
         id: 7,
@@ -49,6 +51,7 @@ const shelfarrBooks = [
     release_date: '2020-01-01',
     status: 'available',
     hasFile: true,
+    cover_url: '/covers/broken.png',
     files: [
       {
         id: 8,
@@ -248,6 +251,10 @@ before(async () => {
     if (req.headers.authorization !== `Bearer ${SHELFARR_TOKEN}`) {
       return json(res, 401, { error: 'Bad Shelfarr token' })
     }
+    if (url.pathname === '/covers/broken.png') {
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': String(COVER_BYTES.length) })
+      return res.end(COVER_BYTES)
+    }
     if (url.pathname === '/api/books' && url.searchParams.get('filter') === 'available') {
       return json(res, 200, shelfarrBooks)
     }
@@ -377,6 +384,15 @@ test('a synced Shelfarr book lets the user pick an address and shows the send st
   const broken = shelf.results.find((item) => item.title === 'Broken Book')
   assert.ok(dune && broken)
 
+  // Shelfarr covers are kept: https loads directly, a cover on Shelfarr's
+  // own host goes through the cover proxy with its token.
+  assert.equal(dune.posterPath, 'https://covers.example/dune.jpg')
+  assert.equal(broken.posterPath, `/img/cover?source=shelfarr&url=${encodeURIComponent(`${fake.url}/covers/broken.png`)}`)
+  const brokenCover = await fetch(`${baseUrl}${broken.posterPath}`, { headers: { cookie } })
+  assert.equal(brokenCover.status, 200)
+  assert.equal(brokenCover.headers.get('content-type'), 'image/png')
+  assert.deepEqual(Buffer.from(await brokenCover.arrayBuffer()), COVER_BYTES)
+
   const booksPage = await (await get('/books')).text()
   assert.match(booksPage, /<select class="kindle-recipient" name="recipient"/)
   assert.match(booksPage, /<option value="first@kindle\.com" selected>My Kindle — first@kindle\.com<\/option>/)
@@ -387,6 +403,8 @@ test('a synced Shelfarr book lets the user pick an address and shows the send st
   assert.match(booksPage, /data-barcode-video/)
   assert.match(booksPage, /data-kindle-send/)
   assert.match(booksPage, /topbar-search/)
+  assert.match(booksPage, /https:\/\/covers\.example\/dune\.jpg/)
+  assert.match(booksPage, /\/img\/cover\?source=shelfarr&amp;url=/)
 
   const detail = await (await get(`/media/${dune.id}`)).text()
   assert.match(detail, /<select class="kindle-recipient" name="recipient"/)

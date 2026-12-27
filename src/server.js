@@ -10,7 +10,7 @@ import { config } from './config.js'
 import { countUsers, deleteExpiredSessions, getSettings, pruneHistory } from './db.js'
 import { createRouter, HttpError, sendHtml, sendJson } from './http.js'
 import { pruneCache } from './cache.js'
-import { serveImage } from './images.js'
+import { serveCover, serveImage } from './images.js'
 import { registerPageRoutes } from './pages.js'
 import { startRetryQueue } from './retry.js'
 import { startJobScheduler } from './jobs.js'
@@ -54,6 +54,12 @@ const router = createRouter({
   fallback: async ({ req, res, url, pathSegments }) => {
     const method = String(req.method ?? 'GET').toUpperCase()
     if (method !== 'GET' && method !== 'HEAD') return false
+
+    // A book cover that needs the server's saved key or a safe public fetch.
+    if (pathSegments[0] === 'img' && pathSegments[1] === 'cover' && pathSegments.length === 2) {
+      await serveCover(res, url.searchParams)
+      return true
+    }
 
     // Cached TMDB artwork: /img/<size>/<file>
     if (pathSegments[0] === 'img' && pathSegments.length === 3) {

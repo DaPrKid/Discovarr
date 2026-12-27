@@ -94,6 +94,11 @@ before(async () => {
       res.end(JSON.stringify(body))
     }
 
+    if (req.method === 'GET' && url.pathname === '/MediaCover/104.jpg') {
+      res.writeHead(200, { 'content-type': 'image/jpeg' })
+      return res.end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+    }
+
     if (url.pathname === '/api/v1/system/status') return json(200, { version: '0.3.1' })
     if (url.pathname === '/api/v1/rootfolder') return json(200, [{ path: '/books', freeSpace: 1000 }])
     if (url.pathname === '/api/v1/qualityprofile') return json(200, [{ id: 1, name: 'eBook' }])
@@ -525,7 +530,7 @@ test('the Books panel switches to Shelfarr in place', async () => {
   assert.match(options, /Shelfarr keeps its own folders/)
 })
 
-test('a Readarr cover that is not https leaves the initials poster instead of a broken image', async () => {
+test('a Readarr relative cover loads through the local cover proxy', async () => {
   // The Shelfarr test switched the Books panel away from Readarr.
   const enabled = await postForm('/settings', {
     settingsSection: 'integrations',
@@ -561,10 +566,25 @@ test('a Readarr cover that is not https leaves the initials poster instead of a 
     ).json()
     const row = data.results.find((item) => item.title === 'Relative Cover Book')
     assert.ok(row)
-    assert.equal(row.posterPath, null)
+    const coverUrl = `${readarr.url}/MediaCover/104.jpg`
+    const expected = `/img/cover?source=readarr&url=${encodeURIComponent(coverUrl)}`
+    assert.equal(row.posterPath, expected)
 
     const html = await (await fetch(`${baseUrl}/books`, { headers: { cookie } })).text()
+    assert.match(html, /\/img\/cover\?source=readarr&amp;url=/)
     assert.doesNotMatch(html, /\/img\/w342\/MediaCover/)
+
+    // The proxy adds Readarr's API key and returns the picture bytes.
+    const image = await fetch(`${baseUrl}${expected}`, { headers: { cookie } })
+    assert.equal(image.status, 200)
+    assert.equal(image.headers.get('content-type'), 'image/jpeg')
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+
+    // A public cover URL on a private address is refused.
+    const blocked = await fetch(
+      `${baseUrl}/img/cover?source=url&url=${encodeURIComponent('http://127.0.0.1:1/private.jpg')}`
+    )
+    assert.equal(blocked.status, 400)
   } finally {
     BOOKS.pop()
   }

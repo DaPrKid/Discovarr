@@ -14,6 +14,11 @@ It is a self-contained implementation inspired by the domain model of
 
 ## New in version 2.3
 
+- **Book covers from Readarr and Shelfarr** — books synced from either library
+  now keep their cover. Shelfarr covers are saved on the shelf, and a cover on
+  an HTTP Readarr or Shelfarr address loads through Discovarr's local cover
+  proxy, so it shows on an HTTPS page too. Run a sync to fill covers on books
+  already on the shelf.
 - **Pick the Kindle address and see the result** — when Settings → Books has
   more than one email address, a picker sits beside **Send to Kindle** on every
   book card and page. The button shows **Sending…**, then **Sent** or **Failed**
@@ -165,7 +170,7 @@ is **public**, like this repository, so `docker pull` needs no login — which i
 also what lets an Unraid Community Apps install pull it with no credentials.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.3.0
+docker pull ghcr.io/daprkid/discovarr:2.3.1
 ```
 
 Tags are the bare version (`0.3.0`), `latest` for `main` pushes, manual runs on
@@ -197,12 +202,12 @@ verbatim with the version swapped, which is why the port, PUID/PGID and volume
 appear here as on the first install.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.3.0
+docker pull ghcr.io/daprkid/discovarr:2.3.1
 docker stop discovarr && docker rm discovarr
 docker run -d --name discovarr --restart unless-stopped \
   -p 5057:5057 -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  ghcr.io/daprkid/discovarr:2.3.0
+  ghcr.io/daprkid/discovarr:2.3.1
 ```
 
 Nothing in `/data` is touched between versions; if a release ever needs a
@@ -217,7 +222,8 @@ accounts need the new **Request books** permission ticked by an administrator
 before they can request a book. **2.1.0** changes only the interface: the schema
 stays at 9, so no data moves. **2.2.0** keeps the schema at 9 as well. **2.3.0**
 moves the schema to 10 to add the Kindle send history table; existing data stays
-in place and no setting is lost.
+in place and no setting is lost. **2.3.1** keeps the schema at 10 and only fixes
+book covers.
 
 ### First run
 
@@ -711,7 +717,7 @@ without manual `chown`:
 docker run -d --name discovarr -p 5060:5057 \
   -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  --restart unless-stopped ghcr.io/daprkid/discovarr:2.3.0
+  --restart unless-stopped ghcr.io/daprkid/discovarr:2.3.1
 ```
 
 If you prefer to run the process without root at all, start the container with

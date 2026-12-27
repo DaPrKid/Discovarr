@@ -625,6 +625,96 @@ export async function testShelfarrConnection() {
  * file on disk, so the library sync can mark each Discovarr row available and
  * close its request.
  */
+/** A public cover host that serves the same picture over https. */
+const HTTPS_COVER_HOST = /(^|\.)(books\.google\.com|googleusercontent\.com|covers\.openlibrary\.org|media-amazon\.com|ssl-images-amazon\.com|mzstatic\.com|hardcover\.app)$/i
+
+function absoluteCoverUrl(candidate, base) {
+  if (typeof candidate !== 'string' || !candidate.trim()) return null
+  try {
+    const url = new URL(candidate.trim(), base ? `${String(base).replace(/\/+$/, '')}/` : undefined)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    return url
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The value stored in media.poster_path for a book cover. A public https cover
+ * loads directly. A plain-http cover goes through /img/cover, so the page stays
+ * https and the image still loads. A cover on the service's own host uses its
+ * source, so the proxy can add the service's API key or token.
+ */
+export function coverReference(candidate, { base = null, source = null } = {}) {
+  const url = absoluteCoverUrl(candidate, base)
+  if (!url) return null
+  if (url.protocol === 'https:') return url.href
+
+  let baseOrigin = null
+  try {
+    baseOrigin = base ? new URL(base).origin : null
+  } catch {
+    baseOrigin = null
+  }
+  if (source && baseOrigin && url.origin === baseOrigin) {
+    return `/img/cover?source=${source}&url=${encodeURIComponent(url.href)}`
+  }
+  if (HTTPS_COVER_HOST.test(url.hostname)) {
+    url.protocol = 'https:'
+    return url.href
+  }
+  return `/img/cover?source=url&url=${encodeURIComponent(url.href)}`
+}
+
+function coverCandidate(value) {
+  if (typeof value === 'string') return value.trim()
+  if (!value || typeof value !== 'object') return null
+  for (const key of ['url', 'remoteUrl', 'cover_url', 'coverUrl', 'src', 'path']) {
+    if (typeof value[key] === 'string' && value[key].trim()) return value[key].trim()
+  }
+  return null
+}
+
+/** The cover Shelfarr sent for a book, under any of the names its API uses. */
+function shelfarrCover(book) {
+  if (!book || typeof book !== 'object') return null
+
+  let base = null
+  try {
+    base = shelfarrBase()
+  } catch {
+    base = null
+  }
+
+  const candidates = []
+  for (const key of [
+    'cover_url',
+    'coverUrl',
+    'cover',
+    'image_url',
+    'imageUrl',
+    'poster_url',
+    'posterUrl',
+    'thumbnail',
+    'posterPath',
+    'cached_image',
+    'cachedImage',
+    'image',
+    'coverImage',
+  ]) {
+    candidates.push(book[key])
+  }
+  if (Array.isArray(book.images)) candidates.push(...book.images)
+
+  for (const entry of candidates) {
+    const candidate = coverCandidate(entry)
+    if (!candidate) continue
+    const cover = coverReference(candidate, { base, source: 'shelfarr' })
+    if (cover) return cover
+  }
+  return null
+}
+
 export async function fetchShelfarrLibrary() {
   const books = await shelfarrRequest('/books?filter=available')
   if (!Array.isArray(books)) return []
@@ -638,6 +728,7 @@ export async function fetchShelfarrLibrary() {
       author: String(book.author_name ?? '').trim(),
       overview: String(book.overview ?? ''),
       releaseDate: book.release_date ?? null,
+      posterPath: shelfarrCover(book),
       status: MediaStatus.AVAILABLE,
     }))
     .filter((book) => book.title)
@@ -1257,9 +1348,9 @@ export async function downloadQueue({ limit = 15 } = {}) {
 }
 
 /**
- * A Readarr cover URL the browser can load: absolute https only, or a relative
- * path resolved against an https Readarr URL. The page policy blocks plain
- * http images, so any other cover leaves the title with its initials poster.
+ * A Readarr cover the browser can load: an https URL, or a local /img/cover
+ * address for a cover on the Readarr host or a plain-http cover. The proxy adds
+ * the API key for Readarr's own path and keeps the page on https.
  */
 function readarrCover(images) {
   const covers = (Array.isArray(images) ? images : []).filter((image) => image?.coverType === 'cover')
@@ -1272,13 +1363,8 @@ function readarrCover(images) {
 
   for (const image of covers) {
     for (const candidate of [image.remoteUrl, image.url]) {
-      if (typeof candidate !== 'string' || !candidate.trim()) continue
-      try {
-        const url = new URL(candidate.trim(), base ? `${base}/` : undefined)
-        if (url.protocol === 'https:') return url.toString()
-      } catch {
-        // A link the parser rejects is skipped, like a missing one.
-      }
+      const cover = coverReference(candidate, { base, source: 'readarr' })
+      if (cover) return cover
     }
   }
 
