@@ -101,13 +101,13 @@ try {
 
   // Books page: auto-search shows a working state, and Cancel stops it.
   await page.goto(`${baseUrl}/books`)
-  await page.locator('form.search[data-search-auto]').waitFor()
-  const search = page.locator('form.search[data-search-auto]')
+  const search = page.locator('main form.search[data-search-auto]')
+  await search.waitFor()
   await search.locator('input[name=q]').fill('dune')
   const status = search.locator('[data-search-status]')
   const cancel = search.locator('[data-search-cancel]')
   await status.waitFor({ state: 'visible' })
-  assert.match(await status.innerText(), /Searching soon/)
+  assert.match(await status.innerText(), /Searching in 3 seconds/)
   assert.equal(await cancel.isVisible(), true)
   await cancel.click()
   assert.equal(await status.isVisible(), false)
