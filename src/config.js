@@ -41,6 +41,9 @@ export const config = {
   // Overridable so tests stand in for Google Books and Apple Books.
   googleBooksBaseUrl: (process.env.GOOGLE_BOOKS_BASE_URL ?? 'https://www.googleapis.com/books/v1').replace(/\/+$/, ''),
   audiobookBaseUrl: process.env.AUDIOBOOK_BASE_URL ?? 'https://itunes.apple.com/search',
+  // Open Library answers ISBN and ASIN lookups without a key, including the
+  // Kindle ASINs that Google Books has no field for.
+  openLibraryBaseUrl: (process.env.OPEN_LIBRARY_BASE_URL ?? 'https://openlibrary.org').replace(/\/+$/, ''),
   // Overridable so tests and TMDB-compatible mirrors can be pointed at another host.
   tmdbBaseUrl: (process.env.TMDB_BASE_URL ?? 'https://api.themoviedb.org/3').replace(/\/+$/, ''),
   // The catalogue behind TMDB's "where to watch" data, which is where the

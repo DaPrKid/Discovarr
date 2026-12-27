@@ -124,8 +124,9 @@ try {
   // Settings: About shows the build, Tasks shows the play-link warmup job.
   await page.goto(`${baseUrl}/settings?tab=about`)
   const aboutText = await page.locator('body').innerText()
-  assert.match(aboutText, /Version/)
-  assert.match(aboutText, /Build/)
+  // Table headings are upper-cased by CSS, which innerText reports as capitals.
+  assert.match(aboutText, /Version/i)
+  assert.match(aboutText, /Build/i)
   assert.match(aboutText, /\d+\.\d+\.\d+/)
 
   const health = await page.evaluate(() => fetch('/api/v1/health').then((response) => response.json()))

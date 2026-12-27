@@ -566,6 +566,39 @@ export function listMedia({ type = 'all', query = '', userId = null, limit = nul
   return rows.map(mapMedia)
 }
 
+/** Rows for a known set of catalogue ids, used by identifier searches. */
+export function listMediaByTmdbIds(tmdbIds, { type = 'all', userId = null, limit = null, offset = 0 } = {}) {
+  const ids = [...new Set([].concat(tmdbIds ?? []).map(Number).filter((id) => Number.isFinite(id)))]
+  if (!ids.length) return []
+  const params = [userId ?? -1]
+  const typeClause = [
+    MediaType.MOVIE,
+    MediaType.TV,
+    MediaType.BOOK,
+    MediaType.AUDIOBOOK,
+  ].includes(type)
+    ? ' AND m.media_type = ?'
+    : ''
+  // The ids placeholder comes before the media_type clause in the SQL text.
+  params.push(...ids)
+  if (typeClause) params.push(type)
+  const window = limit === null ? '' : 'LIMIT ? OFFSET ?'
+  if (limit !== null) params.push(Number(limit), Math.max(0, Number(offset) || 0))
+
+  return db
+    .prepare(
+      `SELECT m.*,
+        (SELECT COUNT(*) FROM requests r WHERE r.media_id = m.id AND r.status IN (1, 2)) AS active_requests,
+        (SELECT COUNT(*) FROM requests r WHERE r.media_id = m.id AND r.status IN (1, 2) AND r.user_id = ?) AS my_active_requests
+      FROM media m
+      WHERE m.tmdb_id IN (${ids.map(() => '?').join(',')})${typeClause}
+      ORDER BY m.release_date DESC, m.title ASC
+      ${window}`
+    )
+    .all(...params)
+    .map(mapMedia)
+}
+
 // Request counts travel with the row so a title that already has an active
 // request shows as requested on cards, not only on its own page.
 const MEDIA_WITH_REQUESTS = `SELECT m.*,

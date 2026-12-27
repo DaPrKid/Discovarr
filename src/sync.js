@@ -229,6 +229,13 @@ function applyShelfarrItemNow(item) {
       genres: [],
     })
 
+  // Keep Shelfarr's book id on the row so a later Send to Kindle can fetch
+  // the file, including books matched by title rather than by id.
+  const shelfarrId = Number(item.shelfarrId)
+  if (Number.isInteger(shelfarrId) && shelfarrId > 0 && Number(media.externalId) !== shelfarrId) {
+    store.setMediaExternalId(media.id, shelfarrId)
+  }
+
   const wasAvailable = media.status === MediaStatus.AVAILABLE
   if (!wasAvailable) store.setMediaStatus(media.id, MediaStatus.AVAILABLE)
   store.setMediaSyncedAt(media.id, new Date().toISOString())

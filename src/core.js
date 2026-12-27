@@ -53,6 +53,11 @@ export function getCatalog({ type = 'all', query = '', userId = null, limit = nu
   return store.listMedia({ type, query, userId, limit, offset })
 }
 
+/** Catalogue rows for an identifier search, whose matches came from the import. */
+export function getCatalogByIds(ids, { type = 'all', userId = null, limit = null, offset = 0 } = {}) {
+  return store.listMediaByTmdbIds(ids, { type, userId, limit, offset })
+}
+
 export function countCatalog({ type = 'all', query = '' } = {}) {
   return store.countMedia({ type, query })
 }
@@ -810,6 +815,11 @@ export function updateSettings(input, actor) {
   }
   if (input.bookApp !== undefined) {
     entries['books.app'] = input.bookApp === 'shelfarr' ? 'shelfarr' : 'readarr'
+  }
+  if (input.booksEmail) {
+    if (input.booksEmail.enabled !== undefined) {
+      entries['books.email.enabled'] = input.booksEmail.enabled ? 'true' : 'false'
+    }
   }
   if (input.syncIntervalMinutes !== undefined) {
     entries['sync.intervalMinutes'] = String(Math.max(0, Number(input.syncIntervalMinutes ?? 30) || 0))

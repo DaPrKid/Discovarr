@@ -26,6 +26,7 @@ import {
   deleteUserByAdmin,
   editServiceProfile,
   getCatalog,
+  getCatalogByIds,
   getMediaDetail,
   listRequestsFor,
   markAvailable,
@@ -94,6 +95,7 @@ import {
   MAX_CATALOG_PAGES,
   testBookCatalog,
 } from './bookcatalog.js'
+import { parseBookIdentifier } from './bookident.js'
 import { cardKey, cardLinks, serviceLinks } from './watch.js'
 import {
   forgetPlex,
@@ -109,6 +111,13 @@ import { getJob, runJob, scheduleJob } from './jobs.js'
 import { diagnosticsSnapshot } from './diagnostics.js'
 import { importSettings, redactSettings } from './settingsfile.js'
 import { sendTestMail } from './notifications.js'
+import {
+  addBookRecipient,
+  queueBookEmail,
+  removeBookRecipient,
+  sendTestBookEmail,
+  setDefaultBookRecipient,
+} from './kindle.js'
 import { upcomingTitles as loadUpcoming, trailerFor } from './tmdb.js'
 import { updateNotifications } from './core.js'
 import { APP_VERSION as BUILD_VERSION } from './constants.js'
@@ -125,6 +134,7 @@ import {
 } from './settings-pages.js'
 import {
   alert,
+  btnIcon,
   cardRequestDialog,
   collectionCard,
   escapeHtml,
@@ -138,6 +148,7 @@ import {
   statusBadge,
   formatBytes,
   formatDuration,
+  kindleSendButton,
   THEME_NAMES,
   themeSelect,
 } from './views.js'
@@ -252,8 +263,8 @@ function loginPage({ error, notice, plex = false }) {
       <p class="muted">Request and track media for your library.</p>
       ${alert({ error, notice })}
       <form method="post" action="/login" class="stack">
-        <label>Username <input type="text" name="username" required autofocus autocomplete="username" placeholder="username or email" /></label>
-        <label>Password <input type="password" name="password" required autocomplete="current-password" /></label>
+        <label>Username <input type="text" name="username" required autofocus autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="username or email" /></label>
+        <label>Password <input type="password" name="password" required autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
         <button class="btn" type="submit">Sign in</button>
       </form>
       ${plex ? plexButton('Continue with Plex') : ''}
@@ -270,9 +281,9 @@ function setupPage({ appName, error, values = {}, plex = false }) {
       <p class="muted">No accounts exist yet. The first account you create is the administrator, and can invite everyone else.</p>
       ${alert({ error })}
       <form method="post" action="/setup" class="stack">
-        <label>Email <input type="email" name="email" value="${escapeHtml(values.email ?? '')}" required autofocus /></label>
-        <label>Username <input type="text" name="username" value="${escapeHtml(values.username ?? '')}" required minlength="3" maxlength="40" autocomplete="username" /></label>
-        <label>Password <input type="password" name="password" required minlength="${MIN_PASSWORD_LENGTH}" autocomplete="new-password" /></label>
+        <label>Email <input type="email" name="email" value="${escapeHtml(values.email ?? '')}" required autofocus inputmode="email" autocomplete="email" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+        <label>Username <input type="text" name="username" value="${escapeHtml(values.username ?? '')}" required minlength="3" maxlength="40" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+        <label>Password <input type="password" name="password" required minlength="${MIN_PASSWORD_LENGTH}" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
         <button class="btn" type="submit">Create administrator</button>
       </form>
       <p class="muted small">Sign in from then on with your username (or email) and password.</p>
@@ -345,7 +356,7 @@ function plexProfilePage({ profiles, error = '' }) {
       return `<div class="plex-profile plex-profile-locked">
             ${who}
             <input class="plex-pin" type="password" name="pin-${escapeHtml(profile.uuid)}" inputmode="numeric"
-              autocomplete="off" maxlength="4" pattern="[0-9]*" placeholder="PIN"
+              autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" maxlength="4" pattern="[0-9]*" placeholder="PIN"
               aria-label="PIN for ${escapeHtml(profile.title)}" />
             <button class="btn btn-sm" type="submit" name="uuid" value="${escapeHtml(profile.uuid)}">Sign in</button>
           </div>`
@@ -578,6 +589,8 @@ function filtersFromParams(params) {
     studios: parseIds(params.getAll('studio')),
     // A film-only switch: only titles that belong to a collection.
     collections: params.get('collections') === '1',
+    // Only media whose file is already downloaded.
+    available: ['1', 'on', 'true'].includes(String(params.get('available') ?? '')),
     from: number('from', 1900, 2100),
     to: number('to', 1900, 2100),
     rating: number('rating', 0, 10),
@@ -595,6 +608,7 @@ function hasFilters(filters) {
       filters.providers.length ||
       filters.studios.length ||
       filters.collections ||
+      filters.available ||
       filters.from ||
       filters.to ||
       filters.rating ||
@@ -651,6 +665,7 @@ function filterParams(filters) {
     provider: filters.providers.join('|'),
     studio: filters.studios.join('|'),
     collections: filters.collections ? '1' : '',
+    available: filters.available ? '1' : '',
     sort: filters.sort === 'popular' ? '' : filters.sort,
     from: filters.from ?? '',
     to: filters.to ?? '',
@@ -674,7 +689,7 @@ function browseNav(browse) {
   return `<aside class="browse-nav">
     <div class="browse-head">
       <p class="browse-heading">Browse</p>
-      <button class="panel-hide" type="button" data-panel="nav" aria-pressed="true" aria-label="Hide menu" title="Hide menu">&#8249;</button>
+      <button class="panel-hide" type="button" data-panel="nav" aria-pressed="true" aria-label="Hide menu" title="Hide menu">${btnIcon('arrowLeft')}</button>
     </div>
     <a class="browse-link ${browse ? '' : 'is-active'}" href="/">Discover</a>
     ${BROWSE_LINKS.map(
@@ -694,7 +709,7 @@ function layoutWithNav(nav, body, rail = '') {
   // appear while a panel is folded away, so there is always a way back without
   // a strip of controls taking up room above the grid.
   const restore = `<div class="panel-restore">
-      <button class="panel-toggle" type="button" data-panel="nav" aria-pressed="false" aria-label="Show menu" title="Show menu">&#9776; Menu</button>
+      <button class="panel-toggle" type="button" data-panel="nav" aria-pressed="false" aria-label="Show menu" title="Show menu">${btnIcon('menu')}Menu</button>
       ${
         rail
           ? `<button class="panel-toggle" type="button" data-panel="rail" aria-pressed="false" aria-label="Show filters" title="Show filters">Filters</button>`
@@ -810,7 +825,7 @@ function brandToggleList(name, label, options, selected) {
   )}" data-brand-remote="/search/brands?kind=${escapeHtml(name)}">
     <label class="toggle-search">
       <span class="toggle-search-label">Search ${escapeHtml(noun)}</span>
-      <input type="search" placeholder="Search ${escapeHtml(noun)}…" data-brand-search autocomplete="off" spellcheck="false" />
+      <input type="search" placeholder="Search ${escapeHtml(noun)}…" data-brand-search enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
     </label>
     <div class="toggle-list toggle-scroll" data-brand-items>${items.join('')}</div>
     <p class="toggle-empty muted small" data-brand-empty hidden>No ${escapeHtml(noun)} match that search.</p>
@@ -875,11 +890,11 @@ async function filterRail({
   const yearField = (label, fromLabel, toLabel) => `<div class="rail-field">
       <span>${escapeHtml(label)}</span>
       <div class="rail-years">
-        <input type="number" name="from" min="1900" max="2100" step="1" placeholder="From" aria-label="${escapeHtml(
+        <input type="number" name="from" inputmode="numeric" min="1900" max="2100" step="1" placeholder="From" aria-label="${escapeHtml(
           fromLabel
         )}" value="${filters.from ?? ''}" />
         <span class="muted small">–</span>
-        <input type="number" name="to" min="1900" max="2100" step="1" placeholder="To" aria-label="${escapeHtml(
+        <input type="number" name="to" inputmode="numeric" min="1900" max="2100" step="1" placeholder="To" aria-label="${escapeHtml(
           toLabel
         )}" value="${filters.to ?? ''}" />
       </div>
@@ -970,6 +985,14 @@ async function filterRail({
         )}</div>`
       : ''
 
+  // The library's downloaded titles, not the whole TMDB catalogue.
+  const availableRow = `<div class="rail-collections">${toggleField(
+    'available',
+    '1',
+    'Available only',
+    Boolean(filters.available)
+  )}</div>`
+
   // data-sheet-field carries the open sheet through the submit: ticking a
   // network reloads this page, and the panel has to come back up with it.
   return `<form class="filter-rail" method="get" action="${escapeHtml(action)}" data-filter-form>
@@ -978,11 +1001,12 @@ async function filterRail({
       <strong>Filters</strong>
       <div class="rail-head-actions">
         <a class="rail-clear" href="${escapeHtml(clearHref ?? action)}">Clear all</a>
-        <button class="panel-hide" type="button" data-panel="rail" aria-pressed="true" aria-label="Hide filters" title="Hide filters">&#8250;</button>
+        <button class="panel-hide" type="button" data-panel="rail" aria-pressed="true" aria-label="Hide filters" title="Hide filters">${btnIcon('arrowRight')}</button>
       </div>
     </div>
     ${typeRow}
     ${collectionRow}
+    ${availableRow}
     ${railGroup('Type', filters.kinds.length, filters.kinds.length > 0, toggleList('kind', types, filters.kinds))}
     ${railGroup(
       'Genres',
@@ -1162,7 +1186,7 @@ function discoverBody({
               <a class="btn" href="${escapeHtml(heroHref)}">View details</a>
               ${
                 trailerKey
-                  ? `<button class="btn btn-ghost hero-trailer" type="button" data-hero-sound aria-pressed="false">🔇 Sound off</button>`
+                  ? `<button class="btn btn-ghost hero-trailer" type="button" data-hero-sound aria-pressed="false">${btnIcon('muted')}Sound off</button>`
                   : ''
               }
               <span class="hero-note">${source === 'tmdb' ? 'Trending on TMDB' : 'Ready to explore'}</span>
@@ -1175,7 +1199,7 @@ function discoverBody({
     const controls =
       heroItems.length > 1
         ? `<div class="hero-controls">
-          <button class="hero-arrow" type="button" data-hero-prev aria-label="Previous trending title">‹</button>
+          <button class="hero-arrow" type="button" data-hero-prev aria-label="Previous trending title">${btnIcon('arrowLeft')}</button>
           <div class="hero-dots" aria-label="Choose a trending title">
             ${heroItems
               .map(({ item, local }, index) => {
@@ -1184,7 +1208,7 @@ function discoverBody({
               })
               .join('')}
           </div>
-          <button class="hero-arrow" type="button" data-hero-next aria-label="Next trending title">›</button>
+          <button class="hero-arrow" type="button" data-hero-next aria-label="Next trending title">${btnIcon('arrowRight')}</button>
         </div>`
         : ''
 
@@ -1203,7 +1227,7 @@ function discoverBody({
       </div>
       <form class="search" method="get" action="/" data-suggest="/search/suggest" data-search-auto>
         ${type !== 'all' ? `<input type="hidden" name="type" value="${escapeHtml(type)}" />` : ''}
-        <input type="search" name="q" value="${escapeHtml(query)}" placeholder="Search titles" aria-label="Search titles" />
+        <input type="search" name="q" value="${escapeHtml(query)}" placeholder="Search titles" aria-label="Search titles" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
         <button class="btn btn-ghost" type="submit">Search</button>
         <button class="btn btn-ghost search-cancel" type="button" data-search-cancel hidden>Cancel</button>
         <span class="search-state" role="status" aria-live="polite" data-search-status hidden></span>
@@ -1250,6 +1274,7 @@ function bookFilters(url) {
     genre: String(params.get('genre') ?? '').trim(),
     from: year('from'),
     to: year('to'),
+    available: ['1', 'on', 'true'].includes(String(params.get('available') ?? '')),
     sort: pick('sort', ['release', 'title', 'author'], 'release'),
     // How many Google result pages the shelf has asked for so far.
     pages: Math.min(MAX_CATALOG_PAGES, Math.max(1, Math.trunc(Number(params.get('pages')) || 1))),
@@ -1258,8 +1283,9 @@ function bookFilters(url) {
 
 /** Only the filters that were set, so a link does not carry empty fields. */
 function bookQuery(filters) {
+  const values = { ...filters, available: filters.available ? '1' : '' }
   return Object.fromEntries(
-    Object.entries(filters).filter(
+    Object.entries(values).filter(
       ([name, value]) =>
         value !== null &&
         value !== '' &&
@@ -1309,17 +1335,26 @@ function bookSearchTerms(query) {
 }
 
 /** One shelf, filtered the same way on the server, so it works without script. */
-function filterBooks(items, filters) {
-  const terms = bookSearchTerms(filters.q)
+function filterBooks(items, filters, identifierIds = null) {
+  // An ISBN or ASIN search shows the rows the identifier import matched; those
+  // titles rarely contain the digits in their name, so the word filter is skipped.
+  const identifier = parseBookIdentifier(filters.q)
+  const terms = identifier ? [] : bookSearchTerms(filters.q)
 
   const kept = items.filter((item) => {
-    if (terms.length) {
+    if (identifier) {
+      const ids = identifierIds ?? new Set()
+      const matched =
+        ids.has(item.tmdbId) || (item.mergedCatalogIds ?? []).some((id) => ids.has(id))
+      if (!matched) return false
+    } else if (terms.length) {
       const text = [item.title, item.author, item.overview, item.publisher, ...(item.genres ?? [])]
         .map((value) => String(value ?? '').toLowerCase())
         .join(' ')
       if (!terms.every((term) => text.includes(term))) return false
     }
     if (filters.type !== 'all' && item.mediaType !== filters.type) return false
+    if (filters.available && item.status !== MediaStatus.AVAILABLE) return false
     if (filters.author && item.author !== filters.author) return false
     if (filters.genre && !(item.genres ?? []).includes(filters.genre)) return false
 
@@ -1372,10 +1407,12 @@ function mergeBookShelf(items) {
       status: copy.status,
       activeRequests: copy.activeRequests ?? 0,
       myActiveRequests: copy.myActiveRequests ?? 0,
+      mergedCatalogIds: [],
     }
     current.status = mergeBookStatus(current.status, item.status)
     current.activeRequests += item.activeRequests ?? 0
     current.myActiveRequests += item.myActiveRequests ?? 0
+    current.mergedCatalogIds.push(item.tmdbId)
     patches.set(copy, current)
   }
 
@@ -1936,7 +1973,7 @@ function seriesPanel({ media, seriesName, related, shelf = [] }) {
     const state = current
       ? ' · This book'
       : status === MediaStatus.AVAILABLE
-        ? ' · In library'
+        ? ' · Available'
         : done
           ? ' · Requested'
           : ''
@@ -2029,7 +2066,7 @@ function booksNav(filters) {
   return `<aside class="browse-nav">
     <div class="browse-head">
       <p class="browse-heading">Browse</p>
-      <button class="panel-hide" type="button" data-panel="nav" aria-pressed="true" aria-label="Hide menu" title="Hide menu">&#8249;</button>
+      <button class="panel-hide" type="button" data-panel="nav" aria-pressed="true" aria-label="Hide menu" title="Hide menu">${btnIcon('arrowLeft')}</button>
     </div>
     ${sections}
   </aside>`
@@ -2051,9 +2088,9 @@ function booksRail(filters, genres) {
   const years = `<div class="rail-field">
       <span>Released between</span>
       <div class="rail-years">
-        <input type="number" name="from" min="1000" max="2100" step="1" placeholder="From" aria-label="Released from year" value="${filters.from ?? ''}" />
+        <input type="number" name="from" inputmode="numeric" min="1000" max="2100" step="1" placeholder="From" aria-label="Released from year" value="${filters.from ?? ''}" />
         <span class="muted small">–</span>
-        <input type="number" name="to" min="1000" max="2100" step="1" placeholder="To" aria-label="Released up to year" value="${filters.to ?? ''}" />
+        <input type="number" name="to" inputmode="numeric" min="1000" max="2100" step="1" placeholder="To" aria-label="Released up to year" value="${filters.to ?? ''}" />
       </div>
     </div>`
 
@@ -2063,7 +2100,7 @@ function booksRail(filters, genres) {
       <strong>Filters</strong>
       <div class="rail-head-actions">
         <a class="rail-clear" href="/books">Clear all</a>
-        <button class="panel-hide" type="button" data-panel="rail" aria-pressed="true" aria-label="Hide filters" title="Hide filters">&#8250;</button>
+        <button class="panel-hide" type="button" data-panel="rail" aria-pressed="true" aria-label="Hide filters" title="Hide filters">${btnIcon('arrowRight')}</button>
       </div>
     </div>
     ${
@@ -2085,6 +2122,12 @@ function booksRail(filters, genres) {
           )
         : ''
     }
+    <div class="rail-collections">${toggleField(
+      'available',
+      '1',
+      'Available only',
+      Boolean(filters.available)
+    )}</div>
     ${railGroup(
       'Genre',
       filters.genre ? '1' : '',
@@ -2124,7 +2167,7 @@ function booksBody({ items, filters, page, totalPages, enabled, configured, cata
         : filters.type === MediaType.AUDIOBOOK
           ? 'Audiobooks'
           : 'Books'
-  const narrowed = Boolean(filters.q || filters.author || filters.genre || filters.from || filters.to)
+  const narrowed = Boolean(filters.q || filters.author || filters.genre || filters.from || filters.to || filters.available)
   // A search without online access still filters the local shelf. Say plainly
   // that the online catalogue is off or failed instead of showing an empty
   // result with no explanation.
@@ -2171,7 +2214,7 @@ function booksBody({ items, filters, page, totalPages, enabled, configured, cata
     <div class="page-head">
       <h1>${heading}</h1>
       <form class="search" method="get" action="/books" data-search-auto>
-        <input type="search" name="q" value="${escapeHtml(filters.q)}" placeholder="Search title, author or description" aria-label="Search books" />
+        <input type="search" name="q" value="${escapeHtml(filters.q)}" placeholder="Search title, author, ISBN or ASIN" aria-label="Search books by title, author, ISBN or ASIN" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
         ${hiddenFields}
         <button class="btn btn-ghost" type="submit">Search</button>
         <button class="btn btn-ghost search-cancel" type="button" data-search-cancel hidden>Cancel</button>
@@ -2214,13 +2257,19 @@ function bookDetailBody({ user, media, related = [], editions = [], seriesName =
     ['Library', `${MEDIA_STATUS_LABEL[state.status] ?? 'Unknown'}${requested ? ' · requested' : ''}`],
   ].filter((fact) => fact && fact[1])
 
+  const sendButton =
+    available && !audio
+      ? kindleSendButton({ id: state.owned?.id ?? media.id, title: media.title }, `/media/${media.id}`)
+      : ''
+  // Every media page uses the same Request / Requested / Available words and
+  // the same control sizes as the cards in Cinema.
   const action = available
-    ? '<p class="badge badge-available">Available</p>'
+    ? `<div class="media-actions detail-actions book-available-row"><span class="badge badge-available">Available</span>${sendButton}</div>`
     : requested
-      ? '<p class="badge badge-pending">Requested</p>'
-      : `<form method="post" action="/media/${media.id}/request" class="request-actions">
+      ? '<div class="media-actions detail-actions"><span class="badge badge-pending">Requested</span></div>'
+      : `<form method="post" action="/media/${media.id}/request" class="media-actions detail-actions request-actions">
           <input type="hidden" name="returnTo" value="/media/${media.id}" />
-          <button class="btn" type="submit">Request ${audio ? 'audiobook' : 'book'}</button>
+          <button class="btn btn-sm" type="submit">Request</button>
           <span class="muted small">${
             usesShelfarr
               ? `Shelfarr searches for the ${audio ? 'audiobook' : 'book'} and downloads it.`
@@ -2296,7 +2345,7 @@ function bookDetailBody({ user, media, related = [], editions = [], seriesName =
             const label = main ? 'Main edition' : bookEditionLabel(book) || 'Another edition'
             const pages = Number(book.pageCount) ? `${book.pageCount} pages` : ''
             const state =
-              status === MediaStatus.AVAILABLE ? 'In library' : done ? 'Requested' : ''
+              status === MediaStatus.AVAILABLE ? 'Available' : done ? 'Requested' : ''
             const meta = [
               label,
               book.mediaType === MediaType.AUDIOBOOK ? 'Audiobook' : '',
@@ -2344,7 +2393,7 @@ function bookDetailBody({ user, media, related = [], editions = [], seriesName =
       <input type="hidden" name="posterPath" value="${escapeHtml(media.posterPath ?? '')}" />
       <input type="hidden" name="releaseDate" value="${escapeHtml(media.releaseDate ?? '')}" />
       <input type="hidden" name="returnTo" value="/media/${media.id}" />
-      <button class="btn btn-sm btn-ghost" type="submit">${watched ? '★ Saved to your watchlist' : '☆ Save to watchlist'}</button>
+      <button class="btn btn-sm btn-ghost" type="submit">${btnIcon(watched ? 'starFilled' : 'star')}${watched ? 'Saved to your watchlist' : 'Save to watchlist'}</button>
     </form>`
 
   return `<a class="back" href="/books">← Back to books</a>
@@ -2437,36 +2486,74 @@ async function catalogueBody({ browse, basePath, mediaType, filters, page = 1, p
       : null
   const logo = brand ? await (isMovie ? studioWithLogo : networkWithLogo)(brand) : null
 
-  const collectionMode = filters.collections && isMovie
-  const result = await discoverPage(mediaType, discoverQuery(mediaType, filters, filters.sort), {
-    // The collections view fills its grid from several result pages, so it has
-    // no pager of its own rather than reading the same films twice.
-    page: collectionMode ? 1 : page,
-    sort: filters.sort,
-  })
-  // TMDB cannot filter on collections, so the grid is built here: the films the
-  // filters returned, grouped into the collections they belong to.
-  const visible = filterDiscoverItems(result.items)
-  const scanned = collectionMode
-    ? await scanCollections({
-        mediaType,
-        filters,
-        first: visible,
-        totalPages: result.totalPages,
+  // The availability switch lists every downloaded title of this section from
+  // the library itself, with the genre and year filters that local rows carry.
+  const availableMode = Boolean(filters.available)
+  const collectionMode = filters.collections && isMovie && !availableMode
+  let result
+  let scanned = null
+  let collections = []
+  let items
+  let badges
+
+  if (availableMode) {
+    const matches = store
+      .listMedia({ type: mediaType })
+      .filter((item) => {
+        if (item.status !== MediaStatus.AVAILABLE) return false
+        if (genreNames.length && !genreNames.every((name) => (item.genres ?? []).includes(name))) {
+          return false
+        }
+        const year = Number(String(item.releaseDate ?? '').slice(0, 4)) || null
+        if (filters.from && (!year || year < filters.from)) return false
+        if (filters.to && (!year || year > filters.to)) return false
+        return true
       })
-    : null
-  const collections = scanned?.collections ?? []
-  const items = collectionMode ? [] : visible
-  // Play badges are resolved from the per-title cache under a short budget, so
-  // a grid never waits on a slow service.
-  const badges = collectionMode ? new Map() : await cardLinks(items)
+      .sort((left, right) =>
+        String(right.releaseDate ?? '').localeCompare(String(left.releaseDate ?? ''))
+      )
+    const totalPages = Math.max(1, Math.ceil(matches.length / PER_PAGE))
+    const currentPage = Math.min(page, totalPages)
+    result = {
+      items: matches.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE),
+      page: currentPage,
+      totalPages,
+      totalResults: matches.length,
+    }
+    items = result.items
+    badges = await cardLinks(items)
+  } else {
+    result = await discoverPage(mediaType, discoverQuery(mediaType, filters, filters.sort), {
+      // The collections view fills its grid from several result pages, so it has
+      // no pager of its own rather than reading the same films twice.
+      page: collectionMode ? 1 : page,
+      sort: filters.sort,
+    })
+    // TMDB cannot filter on collections, so the grid is built here: the films the
+    // filters returned, grouped into the collections they belong to.
+    const visible = filterDiscoverItems(result.items)
+    scanned = collectionMode
+      ? await scanCollections({
+          mediaType,
+          filters,
+          first: visible,
+          totalPages: result.totalPages,
+        })
+      : null
+    collections = scanned?.collections ?? []
+    items = collectionMode ? [] : visible
+    // Play badges are resolved from the per-title cache under a short budget, so
+    // a grid never waits on a slow service.
+    badges = collectionMode ? new Map() : await cardLinks(items)
+  }
   const collectionNote = collectionMode
     ? ` Only collections that match these filters, grouped from the top ${scanned.films} matches.`
     : ''
+  const availableNote = availableMode ? ' Showing the titles already downloaded in your library.' : ''
   // How many titles TMDB actually has for these filters, so two pages read as
   // everything there is instead of a list that stopped early.
-  const countNote = result.totalResults ? ` ${result.totalResults.toLocaleString('en-US')} in all.` : ''
-  const subhead = `${subtitle}${collectionNote}${collectionMode ? '' : countNote}`
+  const countNote = !availableMode && result.totalResults ? ` ${result.totalResults.toLocaleString('en-US')} in all.` : ''
+  const subhead = `${subtitle}${collectionNote}${collectionMode ? '' : countNote}${availableNote}`
 
   const head = logo
     ? `<div class="brand-head">
@@ -2745,7 +2832,7 @@ function seasonRow({ season, stored, tmdbId, pickable }) {
             <input type="checkbox" name="season" value="${escapeHtml(String(number))}" ${
               available ? 'disabled' : 'checked'
             } />
-            <span>${available ? 'In library' : 'Include'}</span>
+            <span>${available ? 'Available' : 'Include'}</span>
           </label>`
         : `<span class="season-pick">${stored ? statusBadge(stored.status) : ''}</span>`
     }
@@ -2771,7 +2858,7 @@ function collectionPanel(collection) {
             const state = part.current
               ? ' · This title'
               : part.state === 'library'
-                ? ' · In library'
+                ? ' · Available'
                 : part.state === 'requested'
                   ? ' · Requested'
                   : ''
@@ -2916,7 +3003,7 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
   const plexRow = plex
     ? `<div class="plex-row">
         <span class="badge badge-available">On Plex</span>
-        <a class="btn btn-sm btn-plex" href="${escapeHtml(plex.playUrl)}" target="_blank" rel="noreferrer noopener">▶ Play on Plex</a>
+        <a class="btn btn-sm btn-plex" href="${escapeHtml(plex.playUrl)}" target="_blank" rel="noreferrer noopener">${btnIcon('play')}Play on Plex</a>
         <span class="muted small">${escapeHtml(plex.library)}</span>
       </div>`
     : ''
@@ -2932,7 +3019,7 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
               entry.title
             )} on ${escapeHtml(service.name)}" aria-label="Play ${escapeHtml(entry.title)} on ${escapeHtml(
               service.name
-            )}">▶ Play on ${escapeHtml(service.name)}</a>`
+            )}">${btnIcon('play')}Play on ${escapeHtml(service.name)}</a>`
         )
         .join('')}</div>`
     : ''
@@ -2944,7 +3031,7 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
   let action
 
   if (isAvailable) {
-    action = '<p class="badge badge-available">In library</p>'
+    action = '<div class="media-actions detail-actions"><span class="badge badge-available">Available</span></div>'
   } else if (blocked) {
     const where = [
       requestedHere ? 'Requested in Discovarr' : null,
@@ -2953,22 +3040,18 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
       .filter(Boolean)
       .join(' · ')
 
-    // "Already requested" would be a lie when the title is only in Radarr or
-    // Sonarr and no request of ours is open.
-    const doneLabel = requestedHere ? 'Already requested' : `Already in ${isTv ? 'Sonarr' : 'Radarr'}`
-
-    action = `<div class="action-done">
-      <button class="btn" type="button" disabled>${doneLabel}</button>
-      <p class="muted small">${escapeHtml(where)}</p>
+    action = `<div class="media-actions detail-actions">
+      <span class="badge badge-pending">Requested</span>
+      ${where ? `<span class="muted small">${escapeHtml(where)}</span>` : ''}
     </div>`
   } else {
     const formAction = media ? `/media/${media.id}/request` : '/media/import'
     // The configuration lives in a small dialog: seasons and quality profile are
     // only worth looking at once the request is actually being set up.
-    action = `<div class="action-open">
-      <button class="btn" type="button" data-dialog-open="request-dialog">Request ${isTv ? 'series' : 'movie'}</button>
+    action = `<div class="media-actions detail-actions"><div class="action-open">
+      <button class="btn btn-sm" type="button" data-dialog-open="request-dialog">Request</button>
       ${quotaLine}
-    </div>
+    </div></div>
     <dialog class="dialog request-dialog" id="request-dialog">
       <form method="post" action="${formAction}" class="stack">
         ${
@@ -2981,7 +3064,7 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
         ${isTv ? '<input type="hidden" name="seasonsSubmitted" value="1" />' : ''}
         <div class="dialog-head">
           <h2>Request ${escapeHtml(entry.title)}</h2>
-          <button class="icon-btn" type="button" data-dialog-close aria-label="Close">×</button>
+          <button class="icon-btn" type="button" data-dialog-close aria-label="Close">${btnIcon('close')}</button>
         </div>
         <p class="muted small">${
           isTv
@@ -2991,7 +3074,7 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
         ${seasonsBlock}
         ${profilePicker}
         <div class="request-actions">
-          <button class="btn" type="submit">Request ${isTv ? 'selected seasons' : 'movie'}</button>
+          <button class="btn" type="submit">Request</button>
           <button class="btn btn-ghost" type="button" data-dialog-close>Cancel</button>
         </div>
       </form>
@@ -3016,7 +3099,7 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
       <input type="hidden" name="posterPath" value="${escapeHtml(entry.posterPath ?? '')}" />
       <input type="hidden" name="releaseDate" value="${escapeHtml(entry.releaseDate ?? '')}" />
       <input type="hidden" name="returnTo" value="${escapeHtml(returnHere)}" />
-      <button class="btn btn-sm btn-ghost" type="submit">${watched ? '★ Saved to your watchlist' : '☆ Save to watchlist'}</button>
+      <button class="btn btn-sm btn-ghost" type="submit">${btnIcon(watched ? 'starFilled' : 'star')}${watched ? 'Saved to your watchlist' : 'Save to watchlist'}</button>
     </form>`
 
   const backdropPath = entry.backdropPath ?? details?.backdropPath ?? null
@@ -3039,7 +3122,7 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
         ${trailerArt ? `<div class="detail-trailer-art" aria-hidden="true" style="background-image: url('${escapeHtml(trailerArt)}')"></div>` : ''}
         ${trailerIframe({ key: trailerKey, title: entry.title ?? 'Title', className: 'detail-video', attr: 'data-detail-video' })}
         <div class="detail-trailer-shade" aria-hidden="true"></div>
-        <button class="btn btn-sm btn-ghost detail-sound" type="button" data-detail-sound aria-pressed="false">🔇 Sound off</button>
+        <button class="btn btn-sm btn-ghost detail-sound" type="button" data-detail-sound aria-pressed="false">${btnIcon('muted')}Sound off</button>
       </div>`
     : ''
 
@@ -3064,7 +3147,7 @@ function detailBody({ user, media, details, notice, error, plex = null, remote =
             ${watchToggle}
             ${
               trailer
-                ? `<p><a class="btn btn-sm btn-ghost" href="${escapeHtml(trailer.url)}" target="_blank" rel="noreferrer noopener">▶ Watch trailer</a></p>`
+                ? `<p><a class="btn btn-sm btn-ghost" href="${escapeHtml(trailer.url)}" target="_blank" rel="noreferrer noopener">${btnIcon('play')}Watch trailer</a></p>`
                 : ''
             }
           </div>
@@ -3184,7 +3267,7 @@ function watchlistBody({ items, type = 'all', notice, error }) {
     const year = item.releaseDate ? item.releaseDate.slice(0, 4) : ''
     const meta = `${book ? (item.mediaType === MediaType.AUDIOBOOK ? 'Audiobook' : 'Ebook') : item.mediaType === 'tv' ? 'Series' : 'Film'}${
       year ? ` · ${year}` : ''
-    }${status === MediaStatus.AVAILABLE ? ' · In library' : ''}`
+    }${status === MediaStatus.AVAILABLE ? ' · Available' : ''}`
 
     // A book has no TMDB page, so it opens its own shelf row; a film without a
     // local row still has the TMDB-backed title page.
@@ -3381,10 +3464,10 @@ function calendarChip(item) {
         mediaType: item.mediaType,
         tmdbId: item.tmdbId,
         title: item.title,
-        meta: `${kind}${item.inLibrary ? ' · In library' : ' · Requested'}`,
+        meta: `${kind}${item.inLibrary ? ' · Available' : ' · Requested'}`,
         posterPath: item.posterPath ?? null,
       })
-  const state = item.inLibrary ? ' · In library' : item.requested ? ' · Requested' : isBook ? ' · Not in library' : ' · Requested'
+  const state = item.inLibrary ? ' · Available' : item.requested ? ' · Requested' : isBook ? ' · Not in library' : ' · Requested'
 
   return `<a class="cal-item cal-item-${isBook ? 'book' : item.mediaType === MediaType.TV ? 'tv' : 'movie'}${
     item.inLibrary ? ' is-library' : ''
@@ -3513,13 +3596,13 @@ function calendarBody({ items, month, notice, error }) {
         <p class="muted">${count} release(s) in ${escapeHtml(monthName(month.key))} — your library, your requests, and every book on the shelf.</p>
       </div>
       <div class="cal-nav">
-        <a class="btn btn-sm btn-ghost" href="/calendar?month=${shiftMonth(month.key, -1)}">← ${escapeHtml(
+        <a class="btn btn-sm btn-ghost" href="/calendar?month=${shiftMonth(month.key, -1)}">${btnIcon('arrowLeft')}${escapeHtml(
           monthName(shiftMonth(month.key, -1), { short: true })
         )}</a>
         <a class="btn btn-sm" href="/calendar">Today</a>
         <a class="btn btn-sm btn-ghost" href="/calendar?month=${shiftMonth(month.key, 1)}">${escapeHtml(
           monthName(shiftMonth(month.key, 1), { short: true })
-        )} →</a>
+        )}${btnIcon('arrowRight')}</a>
       </div>
     </div>
     ${alert({ notice, error })}
@@ -3534,7 +3617,7 @@ function calendarBody({ items, month, notice, error }) {
 function collectionPartState(tmdbId) {
   const local = store.getMediaByTmdb(tmdbId, MediaType.MOVIE)
   if (!local) return { state: 'unknown', label: 'Not requested', blocked: false }
-  if (local.status === MediaStatus.AVAILABLE) return { state: 'available', label: 'In library', blocked: true }
+  if (local.status === MediaStatus.AVAILABLE) return { state: 'available', label: 'Available', blocked: true }
 
   const active = store
     .listRequestsForMedia(local.id)
@@ -3674,8 +3757,8 @@ function accountBody({ user, quota, notice, error }) {
 
     <form method="post" action="/account/password" class="stack panel">
       <h2 style="margin: 0">Change password</h2>
-      <label>Current password <input type="password" name="currentPassword" required autocomplete="current-password" /></label>
-      <label>New password <input type="password" name="newPassword" required minlength="${MIN_PASSWORD_LENGTH}" autocomplete="new-password" /></label>
+      <label>Current password <input type="password" name="currentPassword" required autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+      <label>New password <input type="password" name="newPassword" required minlength="${MIN_PASSWORD_LENGTH}" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
       <button class="btn btn-sm" type="submit">Update password</button>
       <p class="muted small">Changing your password signs out your other sessions.</p>
     </form>
@@ -3938,8 +4021,30 @@ export function registerPageRoutes(router) {
     let collections = null
     let filtered = false
     let error = url.searchParams.get('err')
+    // The availability switch lists every downloaded title of the section,
+    // taken from the library itself instead of one page of TMDB results.
+    const availableOnly = Boolean(filters.available) && !query
 
-    if (configured && !query && hasFilters(filters)) {
+    if (availableOnly) {
+      filtered = true
+      const matches = store
+        .listMedia({ type: mediaType })
+        .filter((item) => item.status === MediaStatus.AVAILABLE)
+        .filter((item) => {
+          const year = Number(String(item.releaseDate ?? '').slice(0, 4)) || null
+          if (filters.from && (!year || year < filters.from)) return false
+          if (filters.to && (!year || year > filters.to)) return false
+          return true
+        })
+        .sort((left, right) => String(right.releaseDate ?? '').localeCompare(String(left.releaseDate ?? '')))
+      totalPages = Math.max(1, Math.ceil(matches.length / PER_PAGE))
+      currentPage = Math.min(page, totalPages)
+      items = matches
+        .slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE)
+        .map((item) => ({ item, local: item }))
+    }
+
+    if (!availableOnly && configured && !query && hasFilters(filters)) {
       try {
         const collectionMode = filters.collections && mediaType === MediaType.MOVIE
         const result = await discoverPage(mediaType, discoverQuery(mediaType, filters, filters.sort), {
@@ -4070,11 +4175,14 @@ export function registerPageRoutes(router) {
     const page = pageNumber(url.searchParams.get('page'))
 
     // No Readarr needed: Google Books and Apple Books fill the shelf. A
-    // catalogue that cannot answer still leaves the shelf readable.
+    // catalogue that cannot answer still leaves the shelf readable. An ISBN
+    // or ASIN search keeps only the rows that import matched.
     let catalogError = null
+    let identifierIds = null
     if (catalog) {
       const result = await importBookCatalog({ query: filters.q, pages: filters.pages })
       catalogError = result.errors[0] ?? null
+      if (parseBookIdentifier(filters.q)) identifierIds = new Set(result.ids)
     }
 
     const all = mergeBookShelf([
@@ -4099,7 +4207,7 @@ export function registerPageRoutes(router) {
         : filters.section === 'requested'
           ? scoped.filter(isRequested)
           : scoped
-    const filtered = groupBookEditions(filterBooks(shelf, filters))
+    const filtered = groupBookEditions(filterBooks(shelf, filters, identifierIds))
     // Two rows of covers fill the window: the grid asks for twelve, and the
     // pager moves through the rest.
     const totalPages = Math.max(1, Math.ceil(filtered.length / BOOK_PER_PAGE))
@@ -4224,13 +4332,23 @@ export function registerPageRoutes(router) {
     }
 
     const bookType = type === MediaType.BOOK || type === MediaType.AUDIOBOOK
+    const identifier = parseBookIdentifier(query)
+    let identifierIds = null
     if (bookCatalogConfigured() && (bookType || type === 'all')) {
-      await importBookCatalog({ query }).catch(() => {})
+      const imported = await importBookCatalog({ query }).catch(() => null)
+      if (identifier) identifierIds = imported?.ids ?? []
     }
 
     let found = []
     if (bookType) {
-      found = groupBookEditions(getCatalog({ type, query, userId: user.id }))
+      found = groupBookEditions(
+        identifierIds
+          ? getCatalogByIds(identifierIds, { type, userId: user.id })
+          : getCatalog({ type, query, userId: user.id })
+      )
+    } else if (identifier && identifierIds) {
+      // An ISBN or ASIN names a book, so it does not query the film catalogue.
+      found = groupBookEditions(getCatalogByIds(identifierIds, { type: 'all', userId: user.id }))
     } else if (tmdbConfigured()) {
       try {
         found = await searchTmdb(query, type)
@@ -4253,7 +4371,9 @@ export function registerPageRoutes(router) {
       }
     }
     if (!found.length) {
-      found = getCatalog({ type, query, userId: user.id })
+      found = identifierIds
+        ? getCatalogByIds(identifierIds, { type, userId: user.id })
+        : getCatalog({ type, query, userId: user.id })
       if (bookType) found = groupBookEditions(found)
     }
 
@@ -4539,6 +4659,21 @@ export function registerPageRoutes(router) {
     }
   })
 
+  // Sends one available ebook to the default Kindle email address. The
+  // pending, sent and failed states are logged and land in notifications.
+  router.post('/media/:id/send-kindle', async ({ req, res, params }) => {
+    const user = requireUser(req)
+    const body = await readBody(req)
+    const returnTo = safeReturn(body.returnTo, `/media/${params.id}`)
+
+    try {
+      const result = queueBookEmail(Number(params.id), user)
+      redirect(res, withMessage(returnTo, 'notice', `Sending “${result.title}” to ${result.recipient}…`))
+    } catch (error) {
+      failure(res, returnTo, error)
+    }
+  })
+
   // A series page asks for several volumes at once: the ticked ones, or the
   // whole run. Every book still files its own request, so permissions and the
   // request quota apply to each one.
@@ -4740,7 +4875,7 @@ export function registerPageRoutes(router) {
     const active = local
       ? store.listRequestsForMedia(local.id).filter((request) => request.status === 1 || request.status === 2)
       : []
-    const status = local?.status === MediaStatus.AVAILABLE ? 'In library' : active.length ? 'Requested' : ''
+    const status = local?.status === MediaStatus.AVAILABLE ? 'Available' : active.length ? 'Requested' : ''
     const year = String(details?.releaseDate ?? local?.releaseDate ?? '').slice(0, 4)
 
     sendJson(res, 200, {
@@ -4778,6 +4913,7 @@ export function registerPageRoutes(router) {
       icons: [
         { src: '/favicon-midnight.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
         { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
       ],
     }
     const body = Buffer.from(JSON.stringify(manifest))
@@ -5354,22 +5490,94 @@ export function registerPageRoutes(router) {
     }
   })
 
+  router.post('/settings/books/recipients', async ({ req, res }) => {
+    const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
+    const body = await readBody(req)
+
+    try {
+      const recipient = addBookRecipient(
+        {
+          email: body.email,
+          label: body.label,
+          makeDefault: body.makeDefault !== undefined,
+        },
+        actor
+      )
+      redirect(res, withMessage('/settings?tab=books', 'notice', `Added ${recipient.email}`))
+    } catch (error) {
+      failure(res, '/settings?tab=books', error)
+    }
+  })
+
+  router.post('/settings/books/recipients/default', async ({ req, res }) => {
+    const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
+    const body = await readBody(req)
+
+    try {
+      setDefaultBookRecipient(body.email, actor)
+      redirect(res, withMessage('/settings?tab=books', 'notice', `Default email is now ${String(body.email ?? '').trim().toLowerCase()}`))
+    } catch (error) {
+      failure(res, '/settings?tab=books', error)
+    }
+  })
+
+  router.post('/settings/books/recipients/remove', async ({ req, res }) => {
+    const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
+    const body = await readBody(req)
+
+    try {
+      removeBookRecipient(body.email, actor)
+      redirect(res, withMessage('/settings?tab=books', 'notice', 'Email address removed'))
+    } catch (error) {
+      failure(res, '/settings?tab=books', error)
+    }
+  })
+
   router.post('/settings/test/:kind', async ({ req, res, params }) => {
     const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
     const body = await readBody(req)
     // The Books panel tests whichever app its form picked.
     const kind = params.kind === 'book' ? bookAppFromBody(body) : params.kind
 
-    if (!['sonarr', 'radarr', 'readarr', 'shelfarr', 'plex', 'mail', 'googlebooks'].includes(kind)) {
+    if (!['sonarr', 'radarr', 'readarr', 'shelfarr', 'plex', 'mail', 'booksmail', 'googlebooks'].includes(kind)) {
       return redirect(res, withMessage('/settings', 'err', 'Unknown service'))
     }
 
     try {
       updateSettings(settingsFromBody(body), actor)
       if (kind === 'plex') forgetPlex()
-      else if (kind !== 'mail') forgetServiceOptions(kind)
+      else if (!['mail', 'booksmail'].includes(kind)) forgetServiceOptions(kind)
     } catch (error) {
       return failure(res, '/settings', error)
+    }
+
+    if (kind === 'booksmail') {
+      const settings = store.getSettings()
+      const page = {
+        user: actor,
+        settings,
+        users: store.listUsers(),
+        audit: store.listAudit(30),
+        options: await loadOptionsForPage(),
+        tab: 'books',
+      }
+
+      try {
+        const result = await sendTestBookEmail(body.testEmail, actor)
+        return render(res, 200, {
+          title: 'Settings',
+          user: actor,
+          active: 'settings',
+          body: settingsBody({ ...page, notice: result.detail, error: null }),
+        })
+      } catch (error) {
+        return render(res, 200, {
+          title: 'Settings',
+          user: actor,
+          active: 'settings',
+          body: settingsBody({ ...page, notice: null, error: `Mail test failed: ${error.message}` }),
+        })
+      }
     }
 
     if (kind === 'mail') {

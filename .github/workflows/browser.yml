@@ -23,10 +23,13 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install Playwright and Chromium
+      - name: Install Playwright, Chromium and WebKit
         run: |
           npm install --no-save --no-package-lock playwright
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
 
       - name: Run browser smoke tests
         run: npm run test:browser
+
+      - name: Run iPhone (WebKit) smoke tests
+        run: npm run test:ios

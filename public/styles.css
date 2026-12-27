@@ -152,9 +152,15 @@
   box-sizing: border-box;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
 body {
   margin: 0;
   min-height: 100vh;
+  min-height: 100dvh;
   background:
     radial-gradient(900px 420px at 12% -10%, var(--glow-a) 0%, transparent 60%),
     radial-gradient(700px 380px at 88% 0%, var(--glow-b) 0%, transparent 55%),
@@ -267,9 +273,11 @@ h2 {
   font-size: 0.9rem;
 }
 
-.nav a:hover {
-  color: var(--text);
-  background: var(--surface-2);
+@media (hover: hover) {
+  .nav a:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
 }
 
 .nav a.is-active {
@@ -312,8 +320,10 @@ h2 {
   padding: 6px 4px;
 }
 
-.link:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .link:hover {
+    color: var(--text);
+  }
 }
 
 /* --- page --------------------------------------------------------------- */
@@ -340,8 +350,10 @@ h2 {
   font-size: 0.85rem;
 }
 
-.back:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .back:hover {
+    color: var(--text);
+  }
 }
 
 .alert {
@@ -394,8 +406,10 @@ h2 {
   margin-bottom: -1px;
 }
 
-.tab:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .tab:hover {
+    color: var(--text);
+  }
 }
 
 .tab.is-active {
@@ -454,8 +468,10 @@ select:focus {
   white-space: nowrap;
 }
 
-.btn:hover {
-  filter: brightness(1.1);
+@media (hover: hover) {
+  .btn:hover {
+    filter: brightness(1.1);
+  }
 }
 
 .btn-sm {
@@ -587,9 +603,11 @@ input[type='checkbox'] {
   transition: transform 0.15s ease, border-color 0.15s ease;
 }
 
-.media-card:hover {
-  transform: translateY(-3px);
-  border-color: #3a4359;
+@media (hover: hover) {
+  .media-card:hover {
+    transform: translateY(-3px);
+    border-color: #3a4359;
+  }
 }
 
 .poster {
@@ -629,8 +647,10 @@ input[type='checkbox'] {
   line-height: 1.3;
 }
 
-.media-title:hover {
-  color: #b9a8ff;
+@media (hover: hover) {
+  .media-title:hover {
+    color: #b9a8ff;
+  }
 }
 
 .media-meta {
@@ -736,8 +756,10 @@ input[type='checkbox'] {
   font-size: 0.98rem;
 }
 
-.request-title:hover {
-  color: #b9a8ff;
+@media (hover: hover) {
+  .request-title:hover {
+    color: #b9a8ff;
+  }
 }
 
 .request-actions {
@@ -1120,10 +1142,12 @@ code {
   opacity: 0.35;
 }
 
-.browse-link:hover {
-  color: var(--text);
-  background: var(--surface-2);
-  transform: translateX(2px);
+@media (hover: hover) {
+  .browse-link:hover {
+    color: var(--text);
+    background: var(--surface-2);
+    transform: translateX(2px);
+  }
 }
 
 .browse-link.is-active {
@@ -1316,14 +1340,18 @@ code {
   cursor: pointer;
 }
 
-.icon-btn:hover {
-  color: var(--text);
-  background: var(--surface-2);
+@media (hover: hover) {
+  .icon-btn:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
 }
 
-.icon-btn-danger:hover {
-  color: #ff9aa8;
-  background: rgba(255, 107, 129, 0.12);
+@media (hover: hover) {
+  .icon-btn-danger:hover {
+    color: #ff9aa8;
+    background: rgba(255, 107, 129, 0.12);
+  }
 }
 
 .icon-btn:disabled {
@@ -1363,9 +1391,11 @@ code {
   transition: border-color 120ms ease, transform 120ms ease;
 }
 
-.profile-bubble:hover {
-  border-color: var(--accent);
-  transform: translateY(-1px);
+@media (hover: hover) {
+  .profile-bubble:hover {
+    border-color: var(--accent);
+    transform: translateY(-1px);
+  }
 }
 
 .profile-bubble.is-default {
@@ -1492,7 +1522,11 @@ code {
   color: var(--text);
 }
 
-.suggest-item:hover,
+@media (hover: hover) {
+  .suggest-item:hover {
+    background: var(--surface-2);
+  }
+}
 .suggest-item.is-active {
   background: var(--surface-2);
 }
@@ -1640,6 +1674,7 @@ code {
   background: linear-gradient(180deg, #141a26 0%, #0c1017 100%);
   box-shadow: 0 18px 36px rgba(0, 0, 0, 0.26);
   max-height: calc(100vh - 100px);
+  max-height: calc(100dvh - 100px);
   overflow: auto;
 }
 
@@ -1655,8 +1690,10 @@ code {
   color: var(--muted);
 }
 
-.rail-clear:hover {
-  color: #c3b3ff;
+@media (hover: hover) {
+  .rail-clear:hover {
+    color: #c3b3ff;
+  }
 }
 
 .rail-types {
@@ -1750,9 +1787,11 @@ code {
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.toggle:hover > span {
-  color: var(--text);
-  border-color: var(--accent);
+@media (hover: hover) {
+  .toggle:hover > span {
+    color: var(--text);
+    border-color: var(--accent);
+  }
 }
 
 .toggle input:checked + span {
@@ -1945,8 +1984,10 @@ a.cast {
   text-decoration: none;
 }
 
-a.cast:hover strong {
-  color: #c3b3ff;
+@media (hover: hover) {
+  a.cast:hover strong {
+    color: #c3b3ff;
+  }
 }
 
 @media (max-width: 640px) {
@@ -2232,8 +2273,10 @@ a.cast:hover strong {
   text-decoration: none;
 }
 
-.bell:hover {
-  background: rgba(255, 255, 255, 0.08);
+@media (hover: hover) {
+  .bell:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
 }
 
 .bell-count {
@@ -2437,8 +2480,10 @@ fieldset.plain {
   border-left: 2px solid var(--warn);
 }
 
-.cal-item:hover {
-  background: var(--accent-soft);
+@media (hover: hover) {
+  .cal-item:hover {
+    background: var(--accent-soft);
+  }
 }
 
 .cal-more {
@@ -2572,9 +2617,11 @@ fieldset.plain {
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.panel-toggle:hover {
-  color: var(--text);
-  border-color: var(--accent);
+@media (hover: hover) {
+  .panel-toggle:hover {
+    color: var(--text);
+    border-color: var(--accent);
+  }
 }
 
 .panel-toggle[aria-pressed='true'] {
@@ -2690,10 +2737,12 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
   transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
 }
 
-.panel-hide:hover {
-  color: var(--text);
-  border-color: var(--accent);
-  background: var(--accent-soft);
+@media (hover: hover) {
+  .panel-hide:hover {
+    color: var(--text);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
 }
 
 .browse-head {
@@ -2764,7 +2813,12 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
   transition: border-color 120ms ease, background 120ms ease;
 }
 
-.plex-profile:hover,
+@media (hover: hover) {
+  .plex-profile:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+}
 .plex-profile:focus-visible {
   border-color: var(--accent);
   background: var(--accent-soft);
@@ -2789,7 +2843,12 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
   cursor: default;
 }
 
-.plex-profile-locked:hover,
+@media (hover: hover) {
+  .plex-profile-locked:hover {
+    border-color: var(--line);
+    background: transparent;
+  }
+}
 .plex-profile-locked:focus-within {
   border-color: var(--line);
   background: transparent;
@@ -3128,8 +3187,10 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
   text-decoration: none;
 }
 
-.menu-body a:hover,
-.menu-body .link:hover { background: var(--surface-2); }
+@media (hover: hover) {
+  .menu-body a:hover,
+  .menu-body .link:hover { background: var(--surface-2); }
+}
 
 .menu-count {
   min-width: 20px;
@@ -3186,7 +3247,7 @@ html[data-hide-rail] .panel-restore > [data-panel='rail'] {
   }
 
   .tab.is-active { color: var(--text); background: var(--accent-soft); }
-  .tab-icon { width: 21px; height: 21px; }
+  .tab-icon { width: 20px; height: 20px; }
   .tab-label { line-height: 1.1; }
 
   /* Discover's All / Movies / Series were three underlined words huddled in the
@@ -3678,9 +3739,11 @@ h2 {
   transition: color 150ms ease, background 150ms ease, box-shadow 150ms ease;
 }
 
-.nav a:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.07);
+@media (hover: hover) {
+  .nav a:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.07);
+  }
 }
 
 .nav a.is-active {
@@ -3702,9 +3765,11 @@ h2 {
   transition: background 150ms ease, border-color 150ms ease;
 }
 
-.chip:hover {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: var(--redesign-border-strong);
+@media (hover: hover) {
+  .chip:hover {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: var(--redesign-border-strong);
+  }
 }
 
 .bell {
@@ -3717,10 +3782,12 @@ h2 {
   transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
 }
 
-.bell:hover {
-  background: rgba(255, 255, 255, 0.11);
-  border-color: var(--redesign-border-strong);
-  transform: translateY(-1px);
+@media (hover: hover) {
+  .bell:hover {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: var(--redesign-border-strong);
+    transform: translateY(-1px);
+  }
 }
 
 .bell-count {
@@ -3767,10 +3834,12 @@ h2 {
   transition: color 150ms ease, background 150ms ease, transform 150ms ease;
 }
 
-.back:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.1);
-  transform: translateX(-2px);
+@media (hover: hover) {
+  .back:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.1);
+    transform: translateX(-2px);
+  }
 }
 
 /* --- controls and forms ------------------------------------------------ */
@@ -3846,11 +3915,13 @@ select option { background: #0b0e16; color: var(--text); }
   transition: transform 180ms ease, box-shadow 180ms ease, filter 180ms ease, background 180ms ease;
 }
 
-.btn:hover {
-  filter: brightness(1.08);
-  transform: translateY(-1px);
-  box-shadow: 0 12px 28px color-mix(in srgb, var(--accent) 38%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.25);
+@media (hover: hover) {
+  .btn:hover {
+    filter: brightness(1.08);
+    transform: translateY(-1px);
+    box-shadow: 0 12px 28px color-mix(in srgb, var(--accent) 38%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  }
 }
 
 .btn:active { transform: translateY(0); }
@@ -3873,11 +3944,13 @@ select option { background: #0b0e16; color: var(--text); }
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
-.btn-ghost:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.22);
-  filter: none;
-  box-shadow: none;
+@media (hover: hover) {
+  .btn-ghost:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.22);
+    filter: none;
+    box-shadow: none;
+  }
 }
 
 .btn-danger {
@@ -3887,10 +3960,12 @@ select option { background: #0b0e16; color: var(--text); }
   box-shadow: none;
 }
 
-.btn-danger:hover {
-  background: rgba(255, 90, 110, 0.2);
-  box-shadow: none;
-  filter: none;
+@media (hover: hover) {
+  .btn-danger:hover {
+    background: rgba(255, 90, 110, 0.2);
+    box-shadow: none;
+    filter: none;
+  }
 }
 
 .btn-plex {
@@ -3911,9 +3986,11 @@ select option { background: #0b0e16; color: var(--text); }
   box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
-.btn-watch:hover {
-  background: color-mix(in srgb, var(--accent) 26%, transparent);
-  filter: none;
+@media (hover: hover) {
+  .btn-watch:hover {
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
+    filter: none;
+  }
 }
 
 .btn:focus-visible,
@@ -3980,7 +4057,9 @@ summary:focus-visible {
   transition: transform 8s ease;
 }
 
-.hero:hover .hero-art { transform: scale(1.07); }
+@media (hover: hover) {
+  .hero:hover .hero-art { transform: scale(1.07); }
+}
 
 .hero-video,
 .detail-video {
@@ -4118,7 +4197,9 @@ summary:focus-visible {
   transition: background 150ms ease;
 }
 
-.hero-arrow:hover { background: rgba(255, 255, 255, 0.18); }
+@media (hover: hover) {
+  .hero-arrow:hover { background: rgba(255, 255, 255, 0.18); }
+}
 
 .hero-dots {
   display: flex;
@@ -4255,10 +4336,12 @@ summary:focus-visible {
   opacity: 0.4;
 }
 
-.browse-link:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.06);
-  transform: none;
+@media (hover: hover) {
+  .browse-link:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.06);
+    transform: none;
+  }
 }
 
 .browse-link.is-active {
@@ -4283,7 +4366,9 @@ summary:focus-visible {
   font-weight: 600;
 }
 
-.rail-clear:hover { color: #fff; }
+@media (hover: hover) {
+  .rail-clear:hover { color: #fff; }
+}
 
 .rail-group {
   padding-top: 13px;
@@ -4305,9 +4390,11 @@ summary:focus-visible {
   font-size: 0.77rem;
 }
 
-.toggle:hover > span {
-  color: #fff;
-  border-color: rgba(255, 255, 255, 0.22);
+@media (hover: hover) {
+  .toggle:hover > span {
+    color: #fff;
+    border-color: rgba(255, 255, 255, 0.22);
+  }
 }
 
 .toggle input:checked + span {
@@ -4347,12 +4434,14 @@ summary:focus-visible {
     box-shadow 240ms ease;
 }
 
-.media-card:hover {
-  transform: translateY(-6px);
-  border-color: color-mix(in srgb, var(--accent) 42%, rgba(255, 255, 255, 0.18));
-  box-shadow: 0 26px 48px rgba(0, 0, 0, 0.5),
-    0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent),
-    0 0 38px color-mix(in srgb, var(--accent) 18%, transparent);
+@media (hover: hover) {
+  .media-card:hover {
+    transform: translateY(-6px);
+    border-color: color-mix(in srgb, var(--accent) 42%, rgba(255, 255, 255, 0.18));
+    box-shadow: 0 26px 48px rgba(0, 0, 0, 0.5),
+      0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent),
+      0 0 38px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
 }
 
 .media-card:focus-within {
@@ -4391,13 +4480,17 @@ summary:focus-visible {
   z-index: 1;
 }
 
-.media-card:hover .poster::after { opacity: 1; }
+@media (hover: hover) {
+  .media-card:hover .poster::after { opacity: 1; }
+}
 
 .poster img {
   transition: transform 460ms cubic-bezier(0.2, 0.6, 0.2, 1);
 }
 
-.media-card:hover .poster img { transform: scale(1.055); }
+@media (hover: hover) {
+  .media-card:hover .poster img { transform: scale(1.055); }
+}
 
 .media-body {
   display: flex;
@@ -4419,7 +4512,9 @@ summary:focus-visible {
   line-height: 1.32;
 }
 
-.media-title:hover { color: #fff; }
+@media (hover: hover) {
+  .media-title:hover { color: #fff; }
+}
 
 .media-meta {
   overflow: hidden;
@@ -4443,7 +4538,12 @@ summary:focus-visible {
 
 .media-card .media-actions form .btn { width: 100%; }
 
-.media-card .media-actions .btn {
+/* One control size for the whole app: the Request button, the Requested and
+   Available badges and the Send to Kindle button look the same on every card,
+   on watchlist rows and on the media page as they do in Cinema. */
+.media-card .media-actions .btn,
+.watch-row .media-actions .btn,
+.detail-actions .btn {
   padding: 8px 12px;
   border-radius: 999px;
   font-size: 0.76rem;
@@ -4451,9 +4551,15 @@ summary:focus-visible {
 }
 
 .media-card .media-actions .btn-ghost,
-.media-card .media-actions .btn-danger { box-shadow: none; }
+.media-card .media-actions .btn-danger,
+.watch-row .media-actions .btn-ghost,
+.watch-row .media-actions .btn-danger,
+.detail-actions .btn-ghost,
+.detail-actions .btn-danger { box-shadow: none; }
 
-.media-card .media-actions .badge {
+.media-card .media-actions .badge,
+.watch-row .media-actions .badge,
+.detail-actions .badge {
   padding: 5px 11px;
   font-size: 0.7rem;
 }
@@ -4572,7 +4678,9 @@ label > .badge {
   border-bottom: 1px solid rgba(255, 255, 255, 0.055);
 }
 
-.table tr:hover td { background: rgba(255, 255, 255, 0.025); }
+@media (hover: hover) {
+  .table tr:hover td { background: rgba(255, 255, 255, 0.025); }
+}
 
 /* --- title and book detail pages --------------------------------------- */
 
@@ -4671,9 +4779,11 @@ label > .badge {
   transition: transform 200ms ease, box-shadow 200ms ease;
 }
 
-.cast:hover .cast-photo {
-  transform: translateY(-3px) scale(1.015);
-  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.42);
+@media (hover: hover) {
+  .cast:hover .cast-photo {
+    transform: translateY(-3px) scale(1.015);
+    box-shadow: 0 16px 34px rgba(0, 0, 0, 0.42);
+  }
 }
 
 .season-block {
@@ -4742,9 +4852,11 @@ label > .badge {
   transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
 }
 
-.watch-tab:hover {
-  color: #fff;
-  border-color: rgba(255, 255, 255, 0.2);
+@media (hover: hover) {
+  .watch-tab:hover {
+    color: #fff;
+    border-color: rgba(255, 255, 255, 0.2);
+  }
 }
 
 .watch-tab.is-active {
@@ -4767,10 +4879,12 @@ label > .badge {
   transition: border-color 180ms ease, background 180ms ease, transform 180ms ease;
 }
 
-.watch-row:hover {
-  border-color: var(--redesign-border-strong);
-  background: rgba(255, 255, 255, 0.065);
-  transform: translateY(-2px);
+@media (hover: hover) {
+  .watch-row:hover {
+    border-color: var(--redesign-border-strong);
+    background: rgba(255, 255, 255, 0.065);
+    transform: translateY(-2px);
+  }
 }
 
 .watch-row .poster {
@@ -4807,9 +4921,11 @@ label > .badge {
   transition: background 180ms ease, border-color 180ms ease;
 }
 
-.cal-cell.has-releases:hover {
-  border-color: rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
+@media (hover: hover) {
+  .cal-cell.has-releases:hover {
+    border-color: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+  }
 }
 
 .cal-cell.is-today {
@@ -4834,7 +4950,9 @@ label > .badge {
   font-weight: 500;
 }
 
-.cal-item:hover { background: rgba(255, 255, 255, 0.12); }
+@media (hover: hover) {
+  .cal-item:hover { background: rgba(255, 255, 255, 0.12); }
+}
 .cal-item-tv,
 .cal-item.is-library { border-left-color: var(--ok); }
 .cal-item-book { border-left-color: var(--warn); }
@@ -4850,9 +4968,11 @@ label > .badge {
   transition: border-color 180ms ease, background 180ms ease;
 }
 
-.request-card:hover {
-  border-color: var(--redesign-border-strong);
-  background: rgba(255, 255, 255, 0.06);
+@media (hover: hover) {
+  .request-card:hover {
+    border-color: var(--redesign-border-strong);
+    background: rgba(255, 255, 255, 0.06);
+  }
 }
 
 .request-title { font-size: 1.04rem; font-weight: 650; }
@@ -4913,7 +5033,9 @@ label > .badge {
   transition: color 150ms ease, background 150ms ease, box-shadow 150ms ease;
 }
 
-.tabs .tab:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
+@media (hover: hover) {
+  .tabs .tab:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
+}
 
 .tabs .tab.is-active {
   color: #fff;
@@ -4964,9 +5086,11 @@ label > .badge {
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.18);
 }
 
-.profile-bubble:hover {
-  border-color: rgba(255, 255, 255, 0.2);
-  transform: translateY(-2px);
+@media (hover: hover) {
+  .profile-bubble:hover {
+    border-color: rgba(255, 255, 255, 0.2);
+    transform: translateY(-2px);
+  }
 }
 
 .profile-bubble.is-default {
@@ -5021,8 +5145,10 @@ label > .badge {
   font-weight: 500;
 }
 
-.menu-body a:hover,
-.menu-body .link:hover { background: rgba(255, 255, 255, 0.075); }
+@media (hover: hover) {
+  .menu-body a:hover,
+  .menu-body .link:hover { background: rgba(255, 255, 255, 0.075); }
+}
 
 .notif-pop {
   width: min(370px, calc(100vw - 28px));
@@ -5063,7 +5189,9 @@ label > .badge {
   border-radius: 12px;
 }
 
-.suggest-item:hover,
+@media (hover: hover) {
+  .suggest-item:hover { background: rgba(255, 255, 255, 0.075); }
+}
 .suggest-item.is-active { background: rgba(255, 255, 255, 0.075); }
 
 .suggest-poster { border-radius: 8px; }
@@ -5105,6 +5233,7 @@ label > .badge {
 
 .page:has(> .auth) {
   min-height: calc(100vh - 70px);
+  min-height: calc(100dvh - 70px);
   display: grid;
   place-items: center;
   padding-top: 48px;
@@ -5143,10 +5272,12 @@ label > .badge {
   transition: border-color 150ms ease, background 150ms ease, transform 150ms ease;
 }
 
-.plex-profile:hover {
-  border-color: var(--redesign-border-strong);
-  background: rgba(255, 255, 255, 0.075);
-  transform: translateY(-2px);
+@media (hover: hover) {
+  .plex-profile:hover {
+    border-color: var(--redesign-border-strong);
+    background: rgba(255, 255, 255, 0.075);
+    transform: translateY(-2px);
+  }
 }
 
 .plex-avatar {
@@ -5285,7 +5416,9 @@ label > .badge {
   .media-title { font-size: 0.86rem; }
   .media-meta { font-size: 0.7rem; }
   .media-card .media-actions { gap: 5px; padding-top: 8px; }
-  .media-card .media-actions .btn { padding: 7px 10px; font-size: 0.72rem; }
+  .media-card .media-actions .btn,
+  .watch-row .media-actions .btn,
+  .detail-actions .btn { padding: 7px 10px; font-size: 0.72rem; }
 
   .hero {
     min-height: 430px;
@@ -5382,4 +5515,248 @@ label > .badge {
     animation-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* --- One icon size on every button --------------------------------------- */
+
+.btn-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.icon-btn svg { width: 16px; height: 16px; }
+
+.tab-icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.bell .bell-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.service-icon > svg,
+.bubble-icon > svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.hero-arrow .btn-icon { width: 16px; height: 16px; }
+
+/* The media page uses the same compact action row as the cards. */
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  justify-self: start;
+}
+
+/* The Request pill keeps the same width band as a Cinema card button. */
+.detail-actions .btn {
+  min-width: 190px;
+  justify-content: center;
+}
+
+/* --- Send books by email (Kindle) ---------------------------------------- */
+
+.kindle-send {
+  display: inline-flex;
+  margin: 0;
+}
+
+.book-available-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.recipient-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.recipient-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+
+.recipient-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.recipient-add {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.recipient-add h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+/* --- iPhone and touch screens -------------------------------------------- */
+
+a,
+button,
+input,
+select,
+textarea,
+summary,
+.toggle,
+.switch { touch-action: manipulation; }
+
+input[type='search'] {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+input[type='search']::-webkit-search-decoration { -webkit-appearance: none; }
+
+.browse-nav,
+.filter-rail,
+.menu-body,
+.toggle-list.toggle-scroll,
+.search-suggest,
+dialog { overscroll-behavior: contain; }
+
+/* A note that tells an iPhone user where Add to Home Screen lives. The script
+   shows it only in a plain iOS Safari tab, once, until dismissed. It sits in
+   the page flow under the top bar, so it never covers a button. */
+.ios-install {
+  margin: 10px max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  background: rgba(14, 17, 26, 0.96);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+  font-size: 0.86rem;
+}
+
+.ios-install[hidden] { display: none; }
+
+.ios-install p {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+}
+
+.ios-install strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 650;
+}
+
+.ios-install span {
+  color: var(--redesign-muted);
+  font-size: 0.8rem;
+}
+
+.ios-install svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+
+@media (display-mode: standalone) {
+  html,
+  body { overscroll-behavior-y: none; }
+  .ios-install { display: none !important; }
+}
+
+/* Touch screens need 44px targets and labels that stay readable at arm's
+   length. Kept last so the compact phone rules above cannot shrink them. */
+@media (pointer: coarse) {
+  .btn,
+  .chip,
+  .link,
+  .back,
+  .nav a,
+  .tab,
+  .watch-tab,
+  .suggest-item,
+  .rail-clear,
+  .rail-group > summary,
+  .menu-body a,
+  .menu-body .link,
+  .toggle > span,
+  .profile-bubble,
+  .plex-profile,
+  .panel-toggle,
+  .icon-btn,
+  .bell,
+  .panel-hide,
+  .hero-arrow { min-height: 44px; }
+
+  .icon-btn,
+  .bell,
+  .panel-hide,
+  .hero-arrow { min-width: 44px; }
+
+  .chip,
+  .link,
+  .back,
+  .tab,
+  .watch-tab,
+  .rail-clear,
+  .toggle > span {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .icon-btn { display: inline-grid; place-items: center; }
+  .suggest-item { min-height: 56px; }
+  .hero-arrow { width: 44px; height: 44px; }
+
+  input[type='text'],
+  input[type='email'],
+  input[type='password'],
+  input[type='search'],
+  input[type='url'],
+  input[type='number'],
+  input[type='tel'],
+  select { min-height: 44px; }
+
+  .badge,
+  .media-meta,
+  .small,
+  .rail-field,
+  .rail-group > summary,
+  .toggle > span,
+  .media-card .media-actions .btn,
+  .watch-row .media-actions .btn,
+  .detail-actions .btn { font-size: 0.82rem; }
+
+  .tabbar .tab { font-size: 0.78rem; }
 }

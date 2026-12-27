@@ -12,6 +12,7 @@ import {
 import { stylesVersion } from './assets.js'
 import { bookCatalogConfigured } from './bookcatalog.js'
 import { countUnreadNotifications, listNotifications } from './db.js'
+import { defaultBookRecipient, kindleButtonReady } from './kindle.js'
 import { serviceSummary } from './services.js'
 import { imageUrl } from './tmdb.js'
 
@@ -27,6 +28,25 @@ export function escapeHtml(value) {
         "'": '&#39;',
       })[character]
   )
+}
+
+// One icon box for every button, so play, close, star and arrow marks all
+// render at the same 16 pixels whatever the button size is.
+const BUTTON_ICONS = Object.freeze({
+  play: '<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  star: '<path d="m12 3.6 2.6 5.3 5.9.9-4.3 4.2 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.8l5.9-.9z"/>',
+  starFilled: '<path d="m12 3.6 2.6 5.3 5.9.9-4.3 4.2 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.8l5.9-.9z" fill="currentColor"/>',
+  muted: '<path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="m16 9 5 6m0-6-5 6"/>',
+  sound: '<path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12"/>',
+  arrowLeft: '<path d="M19 12H5m6-6-6 6 6 6"/>',
+  arrowRight: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+})
+
+export function btnIcon(name) {
+  const path = BUTTON_ICONS[name] ?? ''
+  return `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${path}</svg>`
 }
 
 /**
@@ -214,6 +234,29 @@ function navigation({ user, active, appName, canManageSettings }) {
 
 }
 
+// Launch images for the iPhones and iPads people carry now. iOS shows one while
+// the app starts in home-screen mode; without a size match it flashes white.
+// Each entry is [pixel width, pixel height, point width, point height, ratio].
+const IOS_STARTUP_SCREENS = [
+  [1320, 2868, 440, 956, 3],
+  [1290, 2796, 430, 932, 3],
+  [1284, 2778, 428, 926, 3],
+  [1206, 2622, 402, 874, 3],
+  [1179, 2556, 393, 852, 3],
+  [1170, 2532, 390, 844, 3],
+  [1242, 2688, 414, 896, 3],
+  [1125, 2436, 375, 812, 3],
+  [828, 1792, 414, 896, 2],
+  [750, 1334, 375, 667, 2],
+]
+
+function iosStartupLinks() {
+  return IOS_STARTUP_SCREENS.flatMap(([w, h, pw, ph, dpr]) => [
+    `<link rel="apple-touch-startup-image" href="/ios-startup-${w}x${h}.png" media="(device-width: ${pw}px) and (device-height: ${ph}px) and (-webkit-device-pixel-ratio: ${dpr}) and (orientation: portrait)" />`,
+    `<link rel="apple-touch-startup-image" href="/ios-startup-${h}x${w}.png" media="(device-width: ${ph}px) and (device-height: ${pw}px) and (-webkit-device-pixel-ratio: ${dpr}) and (orientation: landscape)" />`,
+  ]).join('\n    ')
+}
+
 export function layout({ appName = 'Discovarr', title = '', user = null, active = '', body = '', canManageSettings = false, version = APP_VERSION }) {
   // The account's theme is rendered into the markup, so a phone shows the same
   // look the desk chose before the first paint rather than after a flash.
@@ -227,8 +270,9 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
     <title>${escapeHtml(title)} · ${escapeHtml(appName)}</title>
     <link rel="stylesheet" href="/styles.css?v=${escapeHtml(stylesVersion)}" />
     <link rel="icon" type="image/png" href="/favicon-midnight.png" />
-    <link rel="apple-touch-icon" id="apple-icon" href="/favicon-midnight.png" />
+    <link rel="apple-touch-icon" id="apple-icon" sizes="180x180" href="/apple-touch-icon-midnight.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
+    ${iosStartupLinks()}
     <meta name="theme-color" id="theme-color" content="#0c0e14" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -280,9 +324,8 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
         }
         function paintIcon(theme) {
           if (themes.indexOf(theme) === -1) return
-          var href = '/favicon-' + theme + '.png'
-          if (icon) icon.href = href
-          if (appleIcon) appleIcon.href = href
+          if (icon) icon.href = '/favicon-' + theme + '.png'
+          if (appleIcon) appleIcon.href = '/apple-touch-icon-' + theme + '.png'
           if (themeMeta && chrome[theme]) themeMeta.content = chrome[theme]
         }
         paintIcon(root.dataset.theme)
@@ -313,6 +356,13 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
         ? navigation({ user, active, appName, canManageSettings })
         : `<header class="topbar"><span class="brand">${mark()}<span class="brand-name">${escapeHtml(appName)}</span></span></header>`
     }
+    <aside class="ios-install" data-ios-install hidden aria-label="Install app">
+      <p>
+        <strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13"/></svg>Install ${escapeHtml(appName)}</strong>
+        <span>Tap Share, then Add to Home Screen.</span>
+      </p>
+      <button class="btn btn-sm btn-ghost" type="button" data-ios-install-close>Not now</button>
+    </aside>
     <main class="page">${body}</main>
     <div class="hover-card" id="hover-card" hidden></div>
     <script>
@@ -347,6 +397,16 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
 
         function createTrailer(frame, button, onReady) {
           var captionTimer = null
+          var soundIcon = function (on) {
+            var path = on
+              ? '<path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12"/>'
+              : '<path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="m16 9 5 6m0-6-5 6"/>'
+            return (
+              '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" ' +
+              'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + '</svg>' +
+              (on ? ' Sound on' : ' Sound off')
+            )
+          }
           var player = {
             play: function () {
               loadFrame(frame)
@@ -364,7 +424,7 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
               }
               if (button) {
                 button.setAttribute('aria-pressed', 'false')
-                button.textContent = '🔇 Sound off'
+                button.innerHTML = soundIcon(false)
               }
             }
           }
@@ -379,7 +439,7 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
             button.addEventListener('click', function () {
               var on = button.getAttribute('aria-pressed') !== 'true'
               button.setAttribute('aria-pressed', on ? 'true' : 'false')
-              button.textContent = on ? '🔊 Sound on' : '🔇 Sound off'
+              button.innerHTML = soundIcon(on)
               send(frame, on ? 'unMute' : 'mute')
             })
           }
@@ -482,6 +542,120 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
               else detailPlayer.play()
             })
           }
+        }
+      })()
+
+      // iOS has no Escape key. Back and the edge swipe close the top dialog or
+      // sheet on the page first, and only then walk the browser history.
+      ;(function () {
+        var stack = []
+        var dialogClosers = typeof WeakMap === 'function' ? new WeakMap() : null
+
+        function isEntry() {
+          return Boolean(history.state && history.state.discovarrOverlay)
+        }
+
+        function forget(close) {
+          var index = stack.lastIndexOf(close)
+          if (index !== -1) stack.splice(index, 1)
+        }
+
+        window.DiscovarrBack = {
+          open: function (close) {
+            stack.push(close)
+            try {
+              history.pushState({ discovarrOverlay: true }, '')
+            } catch (error) {}
+          },
+          // A button, the scrim or Escape asked to close: the history entry goes
+          // away first, so Back stays in step with what the screen shows.
+          dismiss: function (close) {
+            if (stack[stack.length - 1] === close && isEntry()) {
+              history.back()
+              return
+            }
+            forget(close)
+            close()
+          },
+          // The overlay went away on its own (a link left the page, the window
+          // grew): drop the entry without another Back.
+          silent: function (close) {
+            forget(close)
+          },
+          // Called from a dialog's own close event: drop the pushed entry unless
+          // Back is what closed it.
+          closed: function (close) {
+            if (stack[stack.length - 1] !== close) {
+              forget(close)
+              return
+            }
+            if (isEntry()) history.back()
+            else stack.pop()
+          },
+        }
+
+        window.addEventListener('popstate', function () {
+          if (!stack.length) return
+          var close = stack.pop()
+          try {
+            close()
+          } catch (error) {}
+        })
+
+        if (typeof HTMLDialogElement === 'function') {
+          var proto = HTMLDialogElement.prototype
+          var nativeShow = proto.showModal
+          if (typeof nativeShow === 'function') {
+            proto.showModal = function () {
+              if (this.open) return nativeShow.apply(this, arguments)
+              var dialog = this
+              var close = function () {
+                if (dialog.open) dialog.close()
+              }
+              nativeShow.apply(this, arguments)
+              if (dialogClosers) dialogClosers.set(dialog, close)
+              window.DiscovarrBack.open(close)
+            }
+            document.addEventListener(
+              'close',
+              function (event) {
+                var dialog = event.target
+                if (!dialog || dialog.tagName !== 'DIALOG' || !dialogClosers) return
+                var close = dialogClosers.get(dialog)
+                if (!close) return
+                dialogClosers.delete(dialog)
+                window.DiscovarrBack.closed(close)
+              },
+              true
+            )
+          }
+        }
+      })()
+
+      // An iPhone installs the app, and can receive web push, only through
+      // Share -> Add to Home Screen. Safari hides that in a normal tab, so a
+      // small note says where it is, once, until dismissed.
+      ;(function () {
+        var note = document.querySelector('[data-ios-install]')
+        if (!note) return
+        var ios = /iPad|iPhone|iPod/.test(navigator.userAgent)
+        var standalone =
+          navigator.standalone === true ||
+          (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+        var dismissed = false
+        try {
+          dismissed = localStorage.getItem('discovarr-ios-install') === 'hidden'
+        } catch (error) {}
+        if (!ios || standalone || dismissed) return
+        note.hidden = false
+        var close = note.querySelector('[data-ios-install-close]')
+        if (close) {
+          close.addEventListener('click', function () {
+            note.hidden = true
+            try {
+              localStorage.setItem('discovarr-ios-install', 'hidden')
+            } catch (error) {}
+          })
         }
       })()
 
@@ -809,7 +983,7 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
           })
         }
 
-        function close() {
+        function hide() {
           var open = root.dataset.drawer
           if (!open) return
           delete root.dataset.drawer
@@ -822,6 +996,13 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
           }
         }
 
+        // Back on a phone closes the open sheet before it leaves the page.
+        function requestClose() {
+          if (!root.dataset.drawer) return
+          if (window.DiscovarrBack) window.DiscovarrBack.dismiss(hide)
+          else hide()
+        }
+
         document.querySelectorAll('[data-panel]').forEach(function (button) {
           var panel = button.dataset.panel
           button.addEventListener('click', function (event) {
@@ -829,10 +1010,11 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
               // One button opens and closes its sheet, so a thumb never has to
               // find a second target behind the panel it just opened.
               event.preventDefault()
-              if (root.dataset.drawer === panel) close()
+              if (root.dataset.drawer === panel) requestClose()
               else {
                 root.dataset.drawer = panel
                 refresh()
+                if (window.DiscovarrBack) window.DiscovarrBack.open(hide)
               }
               return
             }
@@ -849,26 +1031,38 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
           })
         })
 
-        if (scrim) scrim.addEventListener('click', close)
+        if (scrim) scrim.addEventListener('click', requestClose)
         document.addEventListener('keydown', function (event) {
-          if (event.key === 'Escape') close()
+          if (event.key === 'Escape') requestClose()
         })
         // Picking something in the sheet is the end of the job, so it closes.
         document.querySelectorAll('.browse-nav a, .filter-rail a').forEach(function (link) {
-          link.addEventListener('click', close)
+          link.addEventListener('click', function () {
+            if (!root.dataset.drawer) return
+            if (window.DiscovarrBack) window.DiscovarrBack.silent(hide)
+            hide()
+          })
         })
         sheet.addEventListener('change', function () {
-          close()
+          if (!root.dataset.drawer) {
+            refresh()
+            return
+          }
+          if (window.DiscovarrBack) window.DiscovarrBack.silent(hide)
+          hide()
           refresh()
         })
         // A sheet the previous page handed over reopens, so applying a filter
-        // does not lose the panel it was applied from.
+        // does not lose the panel it was applied from. Back closes it first.
         if (sheet.matches) {
           var carried = ''
           try {
             carried = new URLSearchParams(window.location.search).get('sheet') || ''
           } catch (error) {}
-          if (carried === 'nav' || carried === 'rail') root.dataset.drawer = carried
+          if (carried === 'nav' || carried === 'rail') {
+            root.dataset.drawer = carried
+            if (window.DiscovarrBack) window.DiscovarrBack.open(hide)
+          }
         }
         refresh()
       })()
@@ -1769,9 +1963,29 @@ export function poster(media, extraClass = '') {
   return `<div class="poster ${extraClass}" style="--hue:${hue}"><span>${escapeHtml(initials)}</span></div>`
 }
 
+/**
+ * The Send to Kindle button for an available ebook, beside the play button
+ * spot on a card or title page. It sends straight to the default address.
+ */
+export function kindleSendButton(media, returnTo = '/') {
+  if (!media?.id || !kindleButtonReady()) return ''
+
+  const recipient = defaultBookRecipient()
+  const hint = recipient ? `Send to ${recipient.email}` : 'Set a default email in Settings → Books'
+  const title = media.title ?? 'book'
+  return `<form method="post" action="/media/${escapeHtml(String(media.id))}/send-kindle" class="kindle-send">
+      <input type="hidden" name="returnTo" value="${escapeHtml(returnTo)}" />
+      <button class="btn btn-sm btn-kindle" type="submit" title="${escapeHtml(hint)}" aria-label="Send ${escapeHtml(title)} to Kindle">Send to Kindle</button>
+    </form>`
+}
+
 export function requestAction(item, local, returnTo, plex = null) {
   if (local && local.status === MediaStatus.AVAILABLE) {
-    return '<span class="badge badge-available">Available</span>'
+    const type = local.mediaType ?? item?.mediaType
+    const entry = { id: local.id ?? item?.id, title: local.title ?? item?.title }
+    return `<span class="badge badge-available">Available</span>${
+      type === MediaType.BOOK ? kindleSendButton(entry, returnTo) : ''
+    }`
   }
 
   // Already playable in Plex: offering Request again would file a duplicate
@@ -1903,7 +2117,7 @@ export function cardRequestDialog({ movieProfiles = [], tvProfiles = [] } = {}) 
       <input type="hidden" name="mediaType" value="movie" />
       <div class="dialog-head">
         <h2 data-card-request-title>Request</h2>
-        <button class="icon-btn" type="button" data-dialog-close aria-label="Close">×</button>
+        <button class="icon-btn" type="button" data-dialog-close aria-label="Close">${btnIcon('close')}</button>
       </div>
       <p class="muted small" data-card-request-note>Pick the quality profile the download should use. A series request covers every season; open its page to pick single seasons.</p>
       <div data-card-request-profiles="movie">${profilePickerBlock(movieProfiles)}</div>
@@ -1943,11 +2157,12 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
   // service; each gets a button so none of them is hidden.
   const streams = plex ? [] : Array.isArray(watch) ? watch.filter(Boolean) : watch ? [watch] : []
   const stream = streams[0] ?? null
-  const bookQueued =
+  // Every media type reads the same way: an open request puts the ribbon on
+  // the poster, and the action row carries the Requested badge.
+  const queued =
     !plex &&
     streams.length === 0 &&
     entry &&
-    (mediaType === MediaType.BOOK || mediaType === MediaType.AUDIOBOOK) &&
     (entry.activeRequests > 0 ||
       entry.myActiveRequests > 0 ||
       entry.status === MediaStatus.PENDING ||
@@ -1975,7 +2190,7 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
           cardTitle
         )} on ${escapeHtml(service.name)}" aria-label="Play ${escapeHtml(cardTitle)} on ${escapeHtml(
           service.name
-        )}">${streams.length > 1 ? `▶ ${escapeHtml(service.name)}` : '▶ Play'}</a>`
+        )}">${btnIcon('play')}${streams.length > 1 ? escapeHtml(service.name) : 'Play'}</a>`
     )
     .join('')
 
@@ -1987,7 +2202,7 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
           ? `<span class="watch-ribbon" title="Available on ${escapeHtml(
               streams.map((service) => service.name).join(', ')
             )}">▶ ${escapeHtml(streams.map((service) => service.name).join(' · '))}</span>`
-          : bookQueued
+          : queued
             ? '<span class="request-ribbon" title="Requested">Requested</span>'
             : ''
     }</a>
@@ -1996,7 +2211,7 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
       <p class="media-meta">${escapeHtml(meta)}${year ? ` · ${escapeHtml(year)}` : ''}</p>
       <div class="media-actions">${requestAction(item, entry, returnTo, plex)}${
         plex
-          ? `<a class="btn btn-sm btn-plex" href="${escapeHtml(plex.playUrl)}" target="_blank" rel="noreferrer noopener" title="Play ${title} on Plex" aria-label="Play ${title} on Plex">▶ Play</a>`
+          ? `<a class="btn btn-sm btn-plex" href="${escapeHtml(plex.playUrl)}" target="_blank" rel="noreferrer noopener" title="Play ${title} on Plex" aria-label="Play ${title} on Plex">${btnIcon('play')}Play</a>`
           : watchButtons
       }</div>
     </div>

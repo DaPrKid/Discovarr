@@ -723,6 +723,114 @@ function pickShelfarrWork(answer, media) {
 }
 
 /**
+ * The Shelfarr book row for a Discovarr book, with its files. A row that was
+ * dispatched to Shelfarr carries Shelfarr's id in externalId; a row that came
+ * from the catalogue or another shelf is matched on title and author against
+ * the available list instead.
+ */
+export async function findShelfarrBook(media) {
+  if (!serviceSummary('shelfarr').configured) return null
+
+  const full = titleMatchKey(media?.title)
+  const wanted = titleMatchKey(bareTitle(media?.title))
+  const titleMatches = (title) => {
+    const key = titleMatchKey(title)
+    return key === full || key === wanted || titleMatchKey(bareTitle(title)) === wanted
+  }
+
+  const id = Number(media?.externalId)
+  if (serviceSummary('shelfarr').enabled && Number.isInteger(id) && id > 0) {
+    try {
+      const book = await shelfarrRequest(`/books/${id}`)
+      // Only trust the id when the title agrees, so a Readarr id left on an
+      // older row cannot fetch a different Shelfarr book.
+      if (book && typeof book === 'object' && (!media.title || !book.title || titleMatches(book.title))) {
+        return book
+      }
+    } catch (error) {
+      if (error.status !== 404) throw error
+    }
+  }
+
+  const list = await shelfarrRequest('/books?filter=available')
+  if (!Array.isArray(list)) return null
+  if (!full && !wanted) return null
+
+  const wantedType = media?.mediaType === MediaType.AUDIOBOOK ? 'audiobook' : 'ebook'
+  const matches = list.filter((entry) => {
+    const type = String(entry?.media_type ?? entry?.mediaType ?? 'ebook').toLowerCase()
+    return (type !== 'audiobook') === (wantedType !== 'audiobook') && titleMatches(entry?.title)
+  })
+  if (!matches.length) return null
+
+  const author = matchKey(String(media?.author ?? '').split(',')[0])
+  if (author) {
+    const withAuthor = matches.find((entry) =>
+      matchKey(String(entry.author_name ?? entry.authorName ?? entry.author ?? '')).includes(author)
+    )
+    if (withAuthor) return withAuthor
+  }
+  return matches[0]
+}
+
+/**
+ * Downloads one ebook file from Shelfarr's API with the saved token. The file
+ * is capped at 50 MB, which is the size Kindle's mail gateway accepts.
+ */
+export async function downloadShelfarrBookFile(bookId, fileId = null) {
+  const token = String(getSetting('services.shelfarr.apiKey') ?? '').trim()
+  if (!token) throw new Error(`${SHELFARR_LABEL} API token is required`)
+  const base = shelfarrBase()
+  const numericBook = Number(bookId)
+  if (!Number.isInteger(numericBook) || numericBook <= 0) {
+    throw new Error(`${SHELFARR_LABEL} did not provide a book id for the file`)
+  }
+  const numericFile = Number(fileId)
+  const query = Number.isInteger(numericFile) && numericFile > 0 ? `?fileId=${numericFile}` : ''
+
+  let response
+  try {
+    response = await fetch(`${base}/api/books/${numericBook}/file${query}`, {
+      headers: { accept: '*/*', authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(60_000),
+    })
+  } catch (error) {
+    throw new Error(`${SHELFARR_LABEL} file download failed: ${error.message}`)
+  }
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    const detail = String(text || '').slice(0, 200)
+    throw new Error(`${SHELFARR_LABEL} responded with HTTP ${response.status}${detail ? `: ${detail}` : ''}`)
+  }
+
+  const maxBytes = 50 * 1024 * 1024
+  const declared = Number(response.headers.get('content-length') || 0)
+  if (declared > maxBytes) throw new Error('The ebook file is larger than 50 MB, which is Kindle\'s mail limit')
+
+  const buffer = Buffer.from(await response.arrayBuffer())
+  if (!buffer.length) throw new Error(`${SHELFARR_LABEL} returned an empty ebook file`)
+  if (buffer.length > maxBytes) throw new Error('The ebook file is larger than 50 MB, which is Kindle\'s mail limit')
+
+  const disposition = String(response.headers.get('content-disposition') ?? '')
+  const match = /filename\*?=(?:UTF-8''|"?)([^";\r\n]+)/i.exec(disposition)
+  let filename = ''
+  if (match) {
+    try {
+      filename = decodeURIComponent(match[1].replace(/"$/, ''))
+    } catch {
+      filename = match[1]
+    }
+  }
+
+  return {
+    buffer,
+    filename,
+    contentType: String(response.headers.get('content-type') ?? 'application/octet-stream'),
+  }
+}
+
+/**
  * Adds the book to Shelfarr and asks it to search at once. Shelfarr then picks
  * a release, downloads it and imports it into its library. A book already in
  * the library answers HTTP 409 with its id; that book is only made monitored.

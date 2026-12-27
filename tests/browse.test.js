@@ -813,9 +813,9 @@ test('a film collection sits beside the title and requests what is picked', asyn
   assert.equal(response.status, 303)
 
   const detail = await (await page('/title/movie/889')).text()
-  assert.match(detail, /Already requested/)
-  assert.match(detail, /type="button" disabled/)
-  assert.doesNotMatch(detail, /Request movie/)
+  assert.match(detail, /class="badge badge-pending">Requested<\/span>/)
+  assert.doesNotMatch(detail, /data-dialog-open="request-dialog">Request<\/button>/)
+  assert.doesNotMatch(detail, /class="action-open"/)
 })
 
 test('a series request covers all seasons or only the ticked ones', async () => {
@@ -832,7 +832,7 @@ test('a series request covers all seasons or only the ticked ones', async () => 
 
   // The picker is gone once the title has an active request.
   const after = await (await page('/title/tv/999')).text()
-  assert.match(after, /Already requested/)
+  assert.match(after, /class="badge badge-pending">Requested<\/span>/)
   assert.doesNotMatch(after, /name="allSeasons"/)
 
   // Asking again, even for every season, is refused instead of duplicated.
@@ -1071,6 +1071,22 @@ test('Streaming Play Links Warmup job warms and retries play links', async () =>
   assert.equal(response.status, 303)
   const after = await (await page('/settings?tab=tasks')).text()
   assert.match(after, /Checked \d+ title\(s\)/)
+})
+
+test('the Available only checkbox lists only downloaded titles of the section', async () => {
+  const movies = await (await page('/studios?available=1')).text()
+  assert.match(movies, /name="available" value="1" checked/)
+  assert.match(movies, /Available only/)
+  assert.match(movies, /class="media-title" href="\/media\/\d+"[^>]*>Interstellar<\/a>/)
+  assert.match(movies, /class="badge badge-available">Available<\/span>/)
+  assert.doesNotMatch(movies, /<a class="media-title"[^>]*>Dune: Part Two<\/a>/)
+  assert.doesNotMatch(movies, /<a class="media-title"[^>]*>Severance<\/a>/)
+
+  // The series section reads only series, so an available film stays out.
+  const series = await (await page('/genres/tv?available=1')).text()
+  assert.match(series, /name="available" value="1" checked/)
+  assert.doesNotMatch(series, /<a class="media-title"[^>]*>Interstellar<\/a>/)
+  assert.doesNotMatch(series, /<a class="media-title"[^>]*>Dune: Part Two<\/a>/)
 })
 
 test('the blocklist job counts only new rows on a second run', async () => {

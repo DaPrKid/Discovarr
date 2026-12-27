@@ -4,12 +4,44 @@ A media request and discovery manager for a self-hosted library, packaged as a
 Docker image. Users browse a catalog, request movies, series, books or
 audiobooks, and requests flow to Radarr, Sonarr, Readarr or Shelfarr for
 download. Statuses reconcile back from those services on a schedule. Books can
-also run on the Google Books and Apple Books catalogues with no second app.
+also run on the Google Books and Apple Books catalogues with no second app,
+and an available ebook can be sent to a Kindle email address from its page.
 
 It is a self-contained implementation inspired by the domain model of
 [Seerr](https://github.com/seerr-team/seerr): the same `media` / `request` /
 `season` entities, the same numeric lifecycle statuses, and a similar
 `/api/v1/...` API surface. No Seerr code is vendored.
+
+## New in version 2.2
+
+- **Send to Kindle** — an available ebook shows a **Send to Kindle** button on
+  its card and its page, beside the Available badge. It emails the ebook file
+  from Shelfarr as an attachment to the default Kindle address. Set it up in
+  the new **Settings → Books** tab: turn on book emails, save the SMTP mail
+  server, add one or more email addresses, choose the default, and press **Send
+  a test message**. Each send logs and notifies the pending, sent or failed
+  result.
+- **ISBN and ASIN search** — the Books search box accepts an ISBN-10, ISBN-13
+  or Kindle ASIN, bare or labelled. Google Books and Apple Books are asked
+  first. Open Library, which needs no key, answers a lookup neither knows,
+  including ASINs, and only the matched book is shown. A number with a broken
+  checksum is searched as plain text.
+- **Book editions** — editions and duplicate listings of one work fold into
+  one card with the main edition on top. A book page lists every edition in
+  **Editions of this book**, with its year, pages and status. Opening another
+  edition shows its own cover, description and what differs from the main
+  edition.
+- **Available only** — a switch on the Books and browse filter rails keeps the
+  titles already downloaded in your library.
+- **One wording set** — every film, series and book page uses **Request**,
+  **Requested** and **Available** in the same button shape and icon size. The
+  old "In library" and "Already requested" labels are gone.
+- **iPhone fixes** — form fields no longer zoom when tapped, and they open the
+  right keyboard. Home-screen icons follow the account's theme, launch images
+  match current iPhone sizes, and a note shows how to add the app to the home
+  screen. Back closes an open sheet or dialog before it leaves the page. Tap
+  targets are thumb-sized, hover styles do not stick after a tap, and the page
+  does not bounce behind a sheet. `docs/ios.md` holds the on-device checklist.
 
 ## New in version 2.1
 
@@ -101,7 +133,7 @@ is **public**, like this repository, so `docker pull` needs no login — which i
 also what lets an Unraid Community Apps install pull it with no credentials.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.1.0
+docker pull ghcr.io/daprkid/discovarr:2.2.0
 ```
 
 Tags are the bare version (`0.3.0`), `latest` for `main` pushes, manual runs on
@@ -133,12 +165,12 @@ verbatim with the version swapped, which is why the port, PUID/PGID and volume
 appear here as on the first install.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.1.0
+docker pull ghcr.io/daprkid/discovarr:2.2.0
 docker stop discovarr && docker rm discovarr
 docker run -d --name discovarr --restart unless-stopped \
   -p 5057:5057 -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  ghcr.io/daprkid/discovarr:2.1.0
+  ghcr.io/daprkid/discovarr:2.2.0
 ```
 
 Nothing in `/data` is touched between versions; if a release ever needs a
@@ -151,7 +183,7 @@ and the book sync: a 1.2.x database moves to schema 9 on first start, and
 existing films, series, requests and settings stay in place. Existing non-admin
 accounts need the new **Request books** permission ticked by an administrator
 before they can request a book. **2.1.0** changes only the interface: the schema
-stays at 9, so no data moves.
+stays at 9, so no data moves. **2.2.0** keeps the schema at 9 as well.
 
 ### First run
 
@@ -213,9 +245,13 @@ anonymous pull on every release, so the install cannot break silently.
   title page mirrors a film page and lists the author's other books, or the rest
   of the series, to request from there. A book that is not out yet appears on the
   calendar. When Readarr or Shelfarr is on as well, its shelf is mirrored in too,
-  and a missing book is sent there when the request is approved. Books are not on
-  TMDB, so they stay out of the Discover feed and their publisher, page count and
-  series fields stay on book rows.
+  and a missing book is sent there when the request is approved. Editions of one
+  work fold into one card, the book page lists every edition with what differs,
+  and an **Available only** switch keeps the books already downloaded. The search
+  box also takes an ISBN-10, ISBN-13 or ASIN. An available ebook carries a **Send
+  to Kindle** button beside its Available badge. Books are not on TMDB, so they
+  stay out of the Discover feed and their publisher, page count and series
+  fields stay on book rows.
 - **Sign in with Plex.** A Plex account can create its Discovarr account on the
   sign-in page, and picks its profile when the Plex account holds more than one.
   Off by default: any Plex account can complete that flow, so it is opt-in under
@@ -225,12 +261,14 @@ anonymous pull on every release, so the install cannot break silently.
   genres, runtime (or season and episode counts), description, top cast, and
   streaming, rental and purchase options for the configured region (JustWatch
   data via TMDB). Titles nobody has requested yet get a page too.
-- **Settings sections** — General, Integrations, Users, Notifications, Tasks,
-  Logs and About each get their own tab, so the page stays readable as features
-  grow. General, Integrations, Notifications and Tasks each have one **Save**
-  button at the top. General holds the application name, API keys (TMDB and
-  Google Books), your API tokens, streaming services, Discovery and blocklist
-  options, and the theme. Signing in always opens Discover.
+- **Settings sections** — General, Integrations, Books, Users, Notifications,
+  Tasks, Logs and About each get their own tab, so the page stays readable as
+  features grow. General, Integrations, Books, Notifications and Tasks each have
+  one **Save** button at the top. General holds the application name, API keys
+  (TMDB and Google Books), your API tokens, streaming services, Discovery and
+  blocklist options, and the theme. Books holds the book email switch, the Kindle
+  email addresses and the SMTP mail server they use. Signing in always opens
+  Discover.
 - **Browse** — a sidebar on Discover for Networks, Studios, Movie Genres, Series
   Genres and Recommendations (seeded by the titles you actually request).
 - **Search that answers while you type** — Discover suggests matches with
@@ -310,7 +348,11 @@ anonymous pull on every release, so the install cannot break silently.
   reach of a thumb, the rest are one tap away under your name, tables become
   cards, and the calendar turns into a day-by-day list. Added to a home screen it
   installs with its own icon and a matching status bar instead of opening as a
-  bookmark.
+  bookmark. On iPhone the home-screen icon follows the account's theme, the
+  launch image matches the screen, and a note shows where **Add to Home Screen**
+  is. Form fields do not zoom when tapped, buttons and tabs are thumb-sized, and
+  Back closes an open sheet or dialog before it leaves the page. `docs/ios.md`
+  holds the on-device checklist.
 - **Hover previews** — hover or focus any title, poster or calendar entry and a
   card explains what it is about without leaving the page. The description is
   fetched once per title and remembered for the rest of the visit.
@@ -425,9 +467,9 @@ anonymous pull on every release, so the install cannot break silently.
 
 ### Settings tabs
 
-General, Integrations, Notifications and Tasks each have one **Save** button at
-the top. A tab saves only its own fields, so saving General does not clear
-Integrations.
+General, Integrations, Books, Notifications and Tasks each have one **Save**
+button at the top. A tab saves only its own fields, so saving General does not
+clear Integrations.
 
 - **General** — application name, TMDB and Google Books API keys, streaming
   services, Discovery and blocklist options, your API tokens, and the theme.
@@ -440,6 +482,9 @@ Integrations.
   the Plex URL and token are saved. Readarr folders appear after its connection
   is saved; Shelfarr shows Ebook and Audiobook switches. Only ticked libraries
   are read by the library sync.
+- **Books** — the book email switch, the mail server (SMTP) shared with
+  Notifications, a **Send a test message** button, and the list of Kindle email
+  addresses with labels, a default address and a remove button.
 - **Users** — roles, permissions, quotas and notification choices per account.
 - **Notifications** — webhook and SMTP settings, with a test message button.
 - **Tasks** — library sync interval, retry limit, artwork cache limits, database
@@ -525,6 +570,45 @@ with a file on disk is marked **Available** in Discovarr, its request closes and
 the requester is told. A book added straight in Shelfarr gets its own shelf row
 the same way. The sync runs on the interval in Settings → Tasks.
 
+### Send to Kindle
+
+An available ebook gets a **Send to Kindle** button on its card and on its page,
+beside the **Available** badge. The button shows while book email is on and
+Shelfarr is connected, because Shelfarr holds the ebook file.
+
+Set it up in **Settings → Books**:
+
+1. Turn on **Allow books to be sent by email** and press **Save**.
+2. Fill in the mail server (SMTP) fields. They are the same mail settings as
+   Settings → Notifications. Press **Send a test message** to check them.
+3. Add one or more Kindle email addresses under **Email addresses**, with an
+   optional label. Mark one as the default; **Send to Kindle** uses it.
+4. In your Amazon account, add the From address to the Approved Personal
+   Document E-mail List, and use the `@kindle.com` address as a recipient.
+
+A send picks the EPUB file from Shelfarr when it has one, then PDF, DOCX, TXT,
+RTF or HTML, and emails it as an attachment. A file over 50 MB, which is
+Kindle's mail limit, is refused with a message. Each send writes a pending,
+sent or failed line to the audit log and to your notifications, and a failed
+send tells you why.
+
+### Book editions, ISBN and ASIN
+
+Editions and duplicate listings of one work fold into a single card on the
+Books shelf, with the plain main edition or an available row on top. Requests
+and library state from every edition travel with the card. A book page lists
+the other editions in **Editions of this book**, with each edition's label,
+year, pages and status. Opening another edition shows its own cover and
+description, and says what is different, such as a different release year,
+page count or publisher, with a link back to the main edition.
+
+The Books search box accepts an ISBN-10, ISBN-13 or Kindle ASIN, bare or with a
+label such as `ISBN 978…` or `ASIN: B0…`. Google Books is asked first, Apple
+Books answers ASIN and audiobook lookups, and Open Library answers a lookup
+neither knows. Open Library needs no API key and finds Kindle ASINs through
+their Amazon edition ids. Only the matched book is shown. A number with a
+broken checksum is searched as plain text, like any other word.
+
 ### Plex
 
 Enter the Plex URL (`http://192.168.1.20:32400`), the token and press **Save and
@@ -570,7 +654,7 @@ without manual `chown`:
 docker run -d --name discovarr -p 5060:5057 \
   -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  --restart unless-stopped ghcr.io/daprkid/discovarr:2.1.0
+  --restart unless-stopped ghcr.io/daprkid/discovarr:2.2.0
 ```
 
 If you prefer to run the process without root at all, start the container with
@@ -658,7 +742,9 @@ discovarr/
     ├── core.js           # lifecycle, quotas, permissions, dispatch, audit
     ├── sync.js           # library reconciliation + scheduler
     ├── services.js       # Radarr/Sonarr/Readarr/Shelfarr client
-    ├── bookcatalog.js    # Google Books and Apple Books catalogue
+    ├── bookcatalog.js    # Google Books, Apple Books and Open Library catalogue
+    ├── bookident.js      # ISBN-10, ISBN-13 and ASIN parsing
+    ├── kindle.js         # Send to Kindle emails, addresses and logs
     ├── plex.js           # Plex library check and deep links
     ├── watch.js          # service play links for the titles a household owns
     ├── tmdb.js           # metadata client
@@ -699,7 +785,9 @@ the tabbed settings page and sign-in landing on Discover. A stand-in Plex
 provides an identity, two libraries and one item, which covers the availability
 badge, the play deep link and the browse sidebar. A stand-in JustWatch covers the
 streaming play buttons: a link per ticked service, rentals left out, and a link
-that is not a web address never rendered.
+that is not a web address never rendered. The book and Kindle tests cover
+edition grouping, ISBN and ASIN search, the Books settings tab, the Send to
+Kindle button and the attached email with its pending, sent and failed logs.
 
 ## Limitations
 

@@ -14,6 +14,7 @@ import {
   sessionToken,
 } from './auth.js'
 import { bookCatalogConfigured, importBookCatalog } from './bookcatalog.js'
+import { parseBookIdentifier } from './bookident.js'
 import { config } from './config.js'
 import { APP_VERSION, MediaType, Permission, TokenScope } from './constants.js'
 import {
@@ -24,6 +25,7 @@ import {
   declineRequest,
   deleteRequest,
   getCatalog,
+  getCatalogByIds,
   getMediaDetail,
   importTmdbTitle,
   listRequestsFor,
@@ -150,15 +152,23 @@ export function registerApiRoutes(router) {
 
     const type = parseType(url.searchParams.get('type'))
     const bookType = type === MediaType.BOOK || type === MediaType.AUDIOBOOK
+    const identifier = parseBookIdentifier(query)
+    let identifierIds = null
 
     // Books are not on TMDB. Searching them means the local shelf, which the
     // Readarr sync or the Google Books catalogue fills; an "everything" search
-    // adds both book formats to the TMDB results.
+    // adds both book formats to the TMDB results. An ISBN or ASIN search shows
+    // the rows the identifier import just matched.
     if (bookType || type === 'all') {
-      if (bookCatalogConfigured()) await importBookCatalog({ query }).catch(() => {})
+      if (bookCatalogConfigured()) {
+        const imported = await importBookCatalog({ query }).catch(() => null)
+        if (identifier) identifierIds = imported?.ids ?? []
+      }
     }
     if (bookType) {
-      const results = getCatalog({ type, query, userId: user.id })
+      const results = identifierIds
+        ? getCatalogByIds(identifierIds, { type, userId: user.id })
+        : getCatalog({ type, query, userId: user.id })
       return sendJson(res, 200, { results })
     }
 
@@ -170,10 +180,12 @@ export function registerApiRoutes(router) {
 
     const results = await searchTmdb(query, type)
     if (type === 'all') {
-      const books = [
-        ...getCatalog({ type: MediaType.BOOK, query, userId: user.id }),
-        ...getCatalog({ type: MediaType.AUDIOBOOK, query, userId: user.id }),
-      ]
+      const books = identifierIds
+        ? getCatalogByIds(identifierIds, { type: 'all', userId: user.id })
+        : [
+            ...getCatalog({ type: MediaType.BOOK, query, userId: user.id }),
+            ...getCatalog({ type: MediaType.AUDIOBOOK, query, userId: user.id }),
+          ]
       const seen = new Set(results.map((item) => `${item.mediaType}:${item.tmdbId}`))
       for (const book of books) {
         const key = `${book.mediaType}:${book.tmdbId}`
@@ -188,14 +200,26 @@ export function registerApiRoutes(router) {
 
   // The catalog is the household's, not the internet's: the HTML pages all
   // require a session, and this used to be the one door left open.
-  router.get('/api/v1/media', ({ req, res, url }) => {
+  router.get('/api/v1/media', async ({ req, res, url }) => {
     const user = requireUser(req)
     const type = parseType(url.searchParams.get('type'))
     const query = url.searchParams.get('q') ?? url.searchParams.get('query') ?? ''
     const page = Math.max(1, Number(url.searchParams.get('page') ?? 1) || 1)
     const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? 60) || 60))
-    const total = countCatalog({ type, query })
-    const results = getCatalog({ type, query, userId: user.id, limit, offset: (page - 1) * limit })
+    const identifier = parseBookIdentifier(query)
+    let identifierIds = null
+    if (
+      identifier &&
+      (type === 'all' || type === MediaType.BOOK || type === MediaType.AUDIOBOOK) &&
+      bookCatalogConfigured()
+    ) {
+      const imported = await importBookCatalog({ query }).catch(() => null)
+      identifierIds = imported?.ids ?? []
+    }
+    const total = identifierIds ? getCatalogByIds(identifierIds, { type, userId: user.id }).length : countCatalog({ type, query })
+    const results = identifierIds
+      ? getCatalogByIds(identifierIds, { type, userId: user.id, limit, offset: (page - 1) * limit })
+      : getCatalog({ type, query, userId: user.id, limit, offset: (page - 1) * limit })
 
     sendJson(res, 200, {
       page,

@@ -1,6 +1,6 @@
 {
   "name": "discovarr",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "description": "Media request and discovery manager, packaged as a Docker image",
   "type": "module",
@@ -13,6 +13,7 @@
     "dev": "node --watch src/server.js",
     "test": "node --test",
     "test:browser": "node scripts/browser-smoke.mjs",
+    "test:ios": "node scripts/ios-smoke.mjs",
     "version:check": "node scripts/release.mjs --check"
   },
   "license": "MIT"

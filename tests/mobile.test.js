@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -400,4 +400,178 @@ test('backdrop-filter and -webkit-backdrop-filter always come as a pair', () => 
     }
   }
   assert.deepEqual(problems, [], 'add both properties with the same value in the same rule')
+})
+
+test('hover styles only apply on devices that can hover', () => {
+  const rules = parseCssRules(readStylesheet())
+  const hoverGuard = /hover\s*:\s*hover/i
+  const problems = []
+  for (const rule of rules) {
+    if (!/:hover/.test(rule.selector)) continue
+    if (!rule.media.some((media) => hoverGuard.test(media))) {
+      problems.push(`${rule.selector} is not inside @media (hover: hover)`)
+    }
+  }
+  assert.deepEqual(problems, [], 'every :hover rule must sit inside @media (hover: hover)')
+
+  // A rule that pairs hover with another state must be split, so the other
+  // state (keyboard focus, an active suggestion) still works on a phone.
+  for (const selector of ['.suggest-item.is-active', '.plex-profile:focus-visible', '.plex-profile-locked:focus-within']) {
+    const unguarded = rules.some((rule) => {
+      if (rule.media.some((media) => hoverGuard.test(media))) return false
+      if (/:hover/.test(rule.selector)) return false
+      return rule.selector.split(',').some((part) => part.trim() === selector)
+    })
+    assert.ok(unguarded, `${selector} must stay outside the hover guard`)
+  }
+})
+
+test('touch screens get 44px targets and readable small text', () => {
+  const rules = parseCssRules(readStylesheet())
+  const coarse = rules.filter((rule) => rule.media.some((media) => /pointer\s*:\s*coarse/i.test(media)))
+  const parts = (rule) => rule.selector.split(',').map((part) => part.trim().replace(/\s+/g, ' '))
+  const has = (selector, prop, min) =>
+    coarse.some(
+      (rule) =>
+        parts(rule).includes(selector) &&
+        rule.decls.some((decl) => {
+          if (decl.prop !== prop) return false
+          const px = fontSizePx(decl.value)
+          return px !== null && px >= min
+        })
+    )
+
+  const targets = [
+    '.btn',
+    '.chip',
+    '.link',
+    '.back',
+    '.nav a',
+    '.tab',
+    '.watch-tab',
+    '.suggest-item',
+    '.rail-clear',
+    '.rail-group > summary',
+    '.menu-body a',
+    '.menu-body .link',
+    '.toggle > span',
+    '.profile-bubble',
+    '.plex-profile',
+    '.panel-toggle',
+    '.icon-btn',
+    '.bell',
+    '.panel-hide',
+    '.hero-arrow',
+  ]
+  assert.deepEqual(
+    targets.filter((selector) => !has(selector, 'min-height', 44)),
+    [],
+    'touch controls must be at least 44px tall'
+  )
+  const iconTargets = ['.icon-btn', '.bell', '.panel-hide', '.hero-arrow']
+  assert.deepEqual(
+    iconTargets.filter((selector) => !has(selector, 'min-width', 44)),
+    [],
+    'icon-only controls must be at least 44px wide'
+  )
+
+  // 0.78rem is 12.48px on a 16px root: the floor for tiny labels on a phone.
+  const small = [
+    '.badge',
+    '.media-meta',
+    '.small',
+    '.rail-field',
+    '.rail-group > summary',
+    '.toggle > span',
+    '.media-card .media-actions .btn',
+    '.watch-row .media-actions .btn',
+    '.detail-actions .btn',
+  ]
+  assert.deepEqual(
+    small.filter((selector) => !has(selector, 'font-size', 12.48)),
+    [],
+    'small labels must stay readable on touch screens'
+  )
+  assert.ok(has('.tabbar .tab', 'font-size', 12.48), 'tab bar labels must stay readable')
+})
+
+test('mobile keyboards match each form field', () => {
+  const problems = []
+  const dir = join(projectRoot, 'src')
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.js')) continue
+    const source = readFileSync(join(dir, name), 'utf8')
+    for (const tag of source.matchAll(/<input\b([^>]*)>/g)) {
+      const attr = tag[1]
+      const typeMatch = /\btype\s*=\s*["']([^"']*)["']/i.exec(attr)
+      const type = typeMatch ? typeMatch[1].toLowerCase() : ''
+      if (!type || type.includes('${')) continue
+      const need = []
+      if (type === 'search') need.push('enterkeyhint="search"', 'autocapitalize="off"', 'autocorrect="off"')
+      if (type === 'email') need.push('inputmode="email"', 'autocapitalize="off"', 'autocorrect="off"')
+      if (type === 'url') need.push('inputmode="url"', 'autocapitalize="off"', 'autocorrect="off"')
+      if (type === 'number') need.push('inputmode="numeric"')
+      if (type === 'password') need.push('autocapitalize="off"', 'autocorrect="off"')
+      for (const want of need) {
+        if (!attr.includes(want)) {
+          problems.push(`${name}: <input type="${type}" …> needs ${want}`)
+        }
+      }
+    }
+  }
+  assert.deepEqual(problems, [], 'give each field the right keyboard, key label and autocorrect setting')
+})
+
+test('Back closes overlays and iPhone users are told how to install', async () => {
+  const html = await (await get('/', { cookie })).text()
+
+  // The install note exists, and the script only reveals it in an iOS Safari tab.
+  assert.match(html, /data-ios-install hidden/)
+  assert.match(html, /data-ios-install-close/)
+  assert.match(html, /navigator\.standalone === true/)
+  assert.match(html, /localStorage\.getItem\('discovarr-ios-install'\)/)
+
+  // Dialogs and sheets share one history stack, and Back pops the top overlay.
+  assert.match(html, /window\.DiscovarrBack = \{/)
+  assert.match(html, /history\.pushState\(\{ discovarrOverlay: true \}, ''\)/)
+  assert.match(html, /addEventListener\('popstate'/)
+  assert.match(html, /window\.DiscovarrBack\.dismiss\(hide\)/)
+  assert.match(html, /window\.DiscovarrBack\.open\(hide\)/)
+
+  // Home-screen icons and launch images all exist and are served.
+  assert.match(
+    html,
+    /<link rel="apple-touch-icon" id="apple-icon" sizes="180x180" href="\/apple-touch-icon-midnight\.png" \/>/
+  )
+  assert.match(html, /appleIcon\.href = '\/apple-touch-icon-' \+ theme \+ '\.png'/)
+  const startup = [...html.matchAll(/rel="apple-touch-startup-image" href="([^"]+)"/g)].map((match) => match[1])
+  assert.ok(startup.length >= 2, 'expected launch image links for portrait and landscape')
+  for (const href of startup) {
+    assert.ok(existsSync(join(projectRoot, 'public', href.replace(/^\//, ''))), `missing launch image ${href}`)
+  }
+
+  const manifest = await (await get('/manifest.webmanifest')).json()
+  assert.ok(
+    manifest.icons.some((icon) => icon.purpose === 'maskable'),
+    'the manifest needs a maskable icon for Android home screens'
+  )
+  for (const icon of manifest.icons) {
+    assert.ok(existsSync(join(projectRoot, 'public', icon.src.replace(/^\//, ''))), `missing manifest icon ${icon.src}`)
+  }
+  const iconResponse = await get('/apple-touch-icon-midnight.png')
+  assert.equal(iconResponse.status, 200)
+  assert.match(String(iconResponse.headers.get('content-type')), /image\/png/)
+})
+
+test('every full-height rule has a dynamic viewport fallback', () => {
+  const problems = []
+  for (const rule of parseCssRules(readStylesheet())) {
+    rule.decls.forEach((decl, index) => {
+      if (!decl.value.includes('100vh')) return
+      const fallback = decl.value.replaceAll('100vh', '100dvh')
+      const later = rule.decls.slice(index + 1).some((next) => next.prop === decl.prop && next.value === fallback)
+      if (!later) problems.push(`${rule.selector} -> ${decl.prop}: ${decl.value} has no 100dvh fallback`)
+    })
+  }
+  assert.deepEqual(problems, [], 'follow each 100vh with 100dvh so iOS toolbars do not clip the layout')
 })

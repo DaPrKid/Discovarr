@@ -556,7 +556,7 @@ test('the book API and detail page read the same catalogue', async () => {
   assert.match(detail, /412 pages/)
   // The page mirrors a film page: the request is the main action, and the
   // author's other books sit under it.
-  assert.match(detail, /Request book/)
+  assert.match(detail, /type="submit">Request<\/button>/)
   assert.match(detail, /More by <a class="inline-link" href="\/books\/author\?name=Frank%20Herbert">Frank Herbert<\/a>/)
   assert.match(detail, /Dune Messiah/)
 

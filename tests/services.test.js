@@ -510,7 +510,7 @@ test('Plex availability is checked and linked from the cards', async () => {
   const discover = await (await fetch(`${baseUrl}/`, { headers: { cookie: adminCookie } })).text()
   // The action is a compact pill inside the card, still a full sentence for
   // screen readers and tooltips.
-  assert.match(discover, /title="Play Dune: Part Two on Plex"[\s\S]{0,140}?▶ Play<\/a>/)
+  assert.match(discover, /title="Play Dune: Part Two on Plex"[\s\S]{0,800}?btn-icon[\s\S]{0,500}?Play<\/a>/)
   assert.match(discover, /app\.plex\.tv\/desktop\/#!\/server\/machine-1/)
 
   const detail = await (await fetch(`${baseUrl}/media/${dune.id}`, { headers: { cookie: adminCookie } })).text()

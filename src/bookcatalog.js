@@ -3,6 +3,7 @@ import { config } from './config.js'
 import { getMediaByTmdb, getSetting, upsertTmdbMedia } from './db.js'
 import { MediaType } from './constants.js'
 import { hashId } from './services.js'
+import { isIsbnIdentifier, isbn13From, parseBookIdentifier } from './bookident.js'
 
 const TIMEOUT_MS = 8000
 
@@ -150,6 +151,62 @@ export function normalizeAudiobook(result) {
   }
 }
 
+/** One Open Library search result in the same shape as the rest of the shelf. */
+export function normalizeOpenLibraryDoc(doc) {
+  const key = String(doc?.key ?? '').trim()
+  const title = String(doc?.title ?? '').trim()
+  if (!key || !title) return null
+
+  const id = `ol-${key}`
+  const authors = (Array.isArray(doc.author_name) ? doc.author_name : []).map((name) => String(name).trim()).filter(Boolean)
+  const subjects = (Array.isArray(doc.subject) ? doc.subject : []).map(String).filter(Boolean)
+  const sentence = Array.isArray(doc.first_sentence) ? doc.first_sentence[0] : doc.first_sentence
+  const coverId = doc.cover_i ? String(doc.cover_i) : ''
+  const publisher = Array.isArray(doc.publisher) ? doc.publisher[0] : doc.publisher
+
+  return {
+    tmdbId: catalogTmdbId(id),
+    mediaType: MediaType.BOOK,
+    catalogId: id,
+    title: doc.subtitle ? `${title}: ${doc.subtitle}` : title,
+    author: authors.join(', ').slice(0, 200),
+    overview: String(sentence ?? '').slice(0, 4000),
+    releaseDate: doc.first_publish_year ? `${doc.first_publish_year}-01-01` : null,
+    genres: subjects.slice(0, 6),
+    posterPath: coverId ? `https://covers.openlibrary.org/b/id/${encodeURIComponent(coverId)}-L.jpg` : null,
+    pageCount: Number(doc.number_of_pages_median) || null,
+    publisher: String(publisher ?? ''),
+  }
+}
+
+/** Looks up one ISBN or ASIN on Open Library, which needs no API key. */
+export async function searchOpenLibrary(identifier) {
+  if (!identifier) return { items: [], totalItems: 0 }
+
+  const url = new URL(`${config.openLibraryBaseUrl}/search.json`)
+  url.searchParams.set(
+    'q',
+    identifier.kind === 'asin' ? `id_amazon:${identifier.value}` : `isbn:${identifier.value}`
+  )
+  url.searchParams.set('limit', '20')
+  url.searchParams.set(
+    'fields',
+    'key,title,subtitle,author_name,first_publish_year,cover_i,subject,publisher,number_of_pages_median,first_sentence'
+  )
+
+  let response
+  try {
+    response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT_MS) })
+  } catch (error) {
+    throw new Error(`Open Library is unreachable: ${error.message}`)
+  }
+
+  if (!response.ok) throw new Error(`Open Library responded with HTTP ${response.status}`)
+  const data = await response.json().catch(() => ({}))
+  const items = (Array.isArray(data.docs) ? data.docs : []).map(normalizeOpenLibraryDoc).filter(Boolean)
+  return { items, totalItems: Number(data.numFound) || items.length }
+}
+
 async function googleRequest(params) {
   const key = googleBooksKey()
   if (!key) throw new Error('Google Books needs an API key')
@@ -178,8 +235,16 @@ async function googleRequest(params) {
 
 /** One page of Google Books results. */
 export async function searchGoogleBooks({ query, startIndex = 0, maxResults = 40, orderBy = 'relevance' } = {}) {
+  const identifier = parseBookIdentifier(query)
+  // Google Books looks an ISBN up with its isbn: operator; an ASIN is not a
+  // Google field, so it stays a plain word search.
+  const term = identifier
+    ? identifier.kind === 'asin'
+      ? identifier.value
+      : `isbn:${identifier.value}`
+    : String(query ?? '').trim() || 'subject:fiction'
   const data = await googleRequest({
-    q: String(query ?? '').trim() || 'subject:fiction',
+    q: term,
     printType: 'books',
     startIndex: Math.max(0, Number(startIndex) || 0),
     maxResults: Math.min(40, Math.max(1, Number(maxResults) || 40)),
@@ -194,7 +259,13 @@ export async function searchGoogleBooks({ query, startIndex = 0, maxResults = 40
 
 /** One page of audiobooks from Apple's public catalogue. No key is needed. */
 export async function searchAudiobooks({ query, limit = 40 } = {}) {
-  const term = String(query ?? '').trim()
+  const identifier = parseBookIdentifier(query)
+  // Apple's store lookup prefers the 13 digit ISBN; an ASIN is tried as is.
+  const term = identifier
+    ? isIsbnIdentifier(identifier)
+      ? isbn13From(identifier.value) ?? identifier.value
+      : identifier.value
+    : String(query ?? '').trim()
   if (!term) return { items: [], totalItems: 0 }
 
   const url = new URL(config.audiobookBaseUrl)
@@ -269,39 +340,43 @@ export async function importBookCatalog({ query = '', pages = 1, audiobooks = tr
   const orderBy = term ? 'relevance' : 'newest'
   const wanted = Math.min(MAX_CATALOG_PAGES, Math.max(1, Number(pages) || 1))
 
+  const identifier = parseBookIdentifier(term)
   const errors = []
   const ids = []
   let imported = 0
   let more = false
 
-  for (let index = 0; index < wanted; index += 1) {
-    const offset = index * GOOGLE_PAGE_SIZE
-    let books
-    try {
-      books = await cached(`google:${term.toLowerCase()}:${offset}:${orderBy}`, () =>
-        searchGoogleBooks({
-          query: term || 'subject:fiction',
-          startIndex: offset,
-          maxResults: GOOGLE_PAGE_SIZE,
-          orderBy,
-        })
-      )
-    } catch (error) {
-      errors.push(error.message)
-      break
-    }
+  // Google Books has no ASIN field: Open Library answers that lookup below.
+  if (!(identifier && !isIsbnIdentifier(identifier))) {
+    for (let index = 0; index < wanted; index += 1) {
+      const offset = index * GOOGLE_PAGE_SIZE
+      let books
+      try {
+        books = await cached(`google:${term.toLowerCase()}:${offset}:${orderBy}`, () =>
+          searchGoogleBooks({
+            query: term || 'subject:fiction',
+            startIndex: offset,
+            maxResults: GOOGLE_PAGE_SIZE,
+            orderBy,
+          })
+        )
+      } catch (error) {
+        errors.push(error.message)
+        break
+      }
 
-    for (const item of books.items) {
-      saveCatalogItem(item)
-      ids.push(item.tmdbId)
-      imported += 1
-    }
+      for (const item of books.items) {
+        saveCatalogItem(item)
+        ids.push(item.tmdbId)
+        imported += 1
+      }
 
-    // Google counts every match, so the button knows where the shelf ends. A
-    // catalogue that sends no count falls back to a full page.
-    const answered = offset + books.items.length
-    more = books.totalItems ? books.totalItems > answered : books.items.length >= GOOGLE_PAGE_SIZE
-    if (!more) break
+      // Google counts every match, so the button knows where the shelf ends. A
+      // catalogue that sends no count falls back to a full page.
+      const answered = offset + books.items.length
+      more = books.totalItems ? books.totalItems > answered : books.items.length >= GOOGLE_PAGE_SIZE
+      if (!more) break
+    }
   }
 
   // The shelf asked for every page it will take, so the button has no work
@@ -327,12 +402,31 @@ export async function importBookCatalog({ query = '', pages = 1, audiobooks = tr
     }
   }
 
-  return { imported, errors, ids, more }
+  // An ISBN or ASIN that neither catalogue knew still has Open Library, which
+  // finds Kindle ASINs through the Amazon id its editions keep.
+  if (identifier && imported === 0) {
+    try {
+      const found = await cached(`openlibrary:${identifier.kind}:${identifier.value}`, () =>
+        searchOpenLibrary(identifier)
+      )
+      for (const item of found.items.slice(0, GOOGLE_PAGE_SIZE)) {
+        saveCatalogItem(item)
+        ids.push(item.tmdbId)
+        imported += 1
+      }
+    } catch (error) {
+      errors.push(error.message)
+    }
+  }
+
+  return { imported, errors, ids, more, identifier }
 }
 
 /** The name of where a catalogue row came from. */
 export function bookSourceName(media) {
-  if (!media?.catalogId) return 'Readarr'
+  const id = String(media?.catalogId ?? '')
+  if (id.startsWith('ol-')) return 'Open Library'
+  if (!id) return 'Readarr'
   return media.mediaType === MediaType.AUDIOBOOK ? 'Apple Books' : 'Google Books'
 }
 
@@ -340,6 +434,7 @@ export function bookSourceName(media) {
 export function externalBookUrl(media) {
   const id = String(media?.catalogId ?? '')
   if (!id) return null
+  if (id.startsWith('ol-')) return `https://openlibrary.org${id.slice(3)}`
   return media.mediaType === MediaType.AUDIOBOOK
     ? `https://books.apple.com/audiobook/id${encodeURIComponent(id)}`
     : `https://books.google.com/books?id=${encodeURIComponent(id)}`

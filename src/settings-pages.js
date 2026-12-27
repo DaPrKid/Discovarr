@@ -15,11 +15,12 @@ import { cacheStats } from './cache.js'
 import * as store from './db.js'
 import { diagnosticsSnapshot } from './diagnostics.js'
 import { listJobs } from './jobs.js'
+import { listBookRecipients } from './kindle.js'
 import { plexSettings } from './plex.js'
 import { loadServiceOptions, serviceProfiles, serviceSummary } from './services.js'
 import { syncState } from './sync.js'
 import { cachedProviderChoices } from './tmdb.js'
-import { alert, escapeHtml, formatBytes, formatDuration, themeSelect } from './views.js'
+import { alert, btnIcon, escapeHtml, formatBytes, formatDuration, themeSelect } from './views.js'
 
 
 // The settings, users, tokens and tasks pages. They were the densest part of
@@ -29,6 +30,7 @@ import { alert, escapeHtml, formatBytes, formatDuration, themeSelect } from './v
 export const SETTINGS_TABS = Object.freeze([
   ['general', 'General'],
   ['integrations', 'Integrations'],
+  ['books', 'Books'],
   ['users', 'Users'],
   ['notifications', 'Notifications'],
   ['tasks', 'Tasks'],
@@ -64,6 +66,27 @@ function switchField({ name, checked, label, value = null, badgeHtml = '' }) {
   } ${checked ? 'checked' : ''} /><span class="switch-track" aria-hidden="true"></span><span>${escapeHtml(
     label
   )}${badgeHtml}</span></label>`
+}
+
+/** The SMTP fields shared by the Notifications tab and the Books tab. */
+function smtpFields(settings) {
+  return `<div class="row-grid">
+          <label>Server <input type="text" name="smtpHost" value="${escapeHtml(settings['smtp.host'])}" placeholder="smtp.example.com" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+          <label>Port <input type="number" name="smtpPort" inputmode="numeric" min="1" max="65535" value="${escapeHtml(settings['smtp.port'])}" /></label>
+          <label>Security
+            <select name="smtpSecurity">
+              <option value="starttls" ${settings['smtp.security'] === 'starttls' ? 'selected' : ''}>STARTTLS (587)</option>
+              <option value="ssl" ${settings['smtp.security'] === 'ssl' ? 'selected' : ''}>Implicit TLS (465)</option>
+              <option value="none" ${settings['smtp.security'] === 'none' ? 'selected' : ''}>None (relay on this host)</option>
+            </select>
+          </label>
+          <label>Username <input type="text" name="smtpUser" value="${escapeHtml(settings['smtp.user'])}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+          <label>Password <input type="password" name="smtpPassword" value="${escapeHtml(settings['smtp.password'])}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+          <label>From address <input type="email" name="smtpFrom" value="${escapeHtml(settings['smtp.from'])}" placeholder="discovarr@example.com" inputmode="email" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+          <label>From name <input type="text" name="smtpFromName" value="${escapeHtml(settings['smtp.fromName'])}" /></label>
+          <label><input type="checkbox" name="smtpVerifyTls" ${settings['smtp.verifyTls'] === 'false' ? '' : 'checked'} /> Verify the server certificate</label>
+          <p class="muted small">Leave this on. Turn it off only for a relay on your own network with a self-signed certificate.</p>
+        </div>`
 }
 
 function languageToggles(name, stored) {
@@ -272,12 +295,12 @@ function profileBubble(kind, profile, index, total) {
     </span>
     <span class="bubble-actions">
       <button class="icon-btn" type="button" data-dialog-open="profile-${kind}-${index}" title="Edit ${name}" aria-label="Edit ${name}">
-        <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M4 20h4l10-10-4-4L4 16v4Zm12.7-12.7 2-2a1 1 0 0 0 0-1.4l-1.6-1.6a1 1 0 0 0-1.4 0l-2 2 4 4Z"/></svg>
+        <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 20h4l10-10-4-4L4 16v4Zm12.7-12.7 2-2a1 1 0 0 0 0-1.4l-1.6-1.6a1 1 0 0 0-1.4 0l-2 2 4 4Z"/></svg>
       </button>
       <button class="icon-btn icon-btn-danger" type="submit" formaction="/settings/profiles/${kind}/delete" name="name" value="${name}" title="Delete ${name}" aria-label="Delete ${name}" ${
         total <= 1 ? 'disabled' : ''
       }>
-        <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v8h2v-8h-2Zm4 0v8h2v-8h-2Z"/></svg>
+        <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v8h2v-8h-2Zm4 0v8h2v-8h-2Z"/></svg>
       </button>
     </span>
   </div>`
@@ -306,7 +329,7 @@ function profileDialog(kind, label, options, profile = null, index = null) {
     : `<label>Quality profile
         <input type="text" name="profileSelect" required value="${escapeHtml(
           profile ? `${profile.profileId}|${profile.profileName}` : ''
-        )}" placeholder="4|HD-1080p" />
+        )}" placeholder="4|HD-1080p" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
         <span class="muted small">Format: id|name — load folders and profiles first for a list.</span>
       </label>`
 
@@ -329,7 +352,7 @@ function profileDialog(kind, label, options, profile = null, index = null) {
         </select>
       </label>`
     : `<label>Root folder
-        <input type="text" name="rootFolder" required value="${escapeHtml(profile?.rootFolder ?? '')}" placeholder="/media/movies" />
+        <input type="text" name="rootFolder" required value="${escapeHtml(profile?.rootFolder ?? '')}" placeholder="/media/movies" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
       </label>`
 
   return `<dialog class="dialog" id="${id}">
@@ -408,12 +431,12 @@ function servicePanel(kind, label, settings, options) {
       <label>Base URL
         <input type="url" name="${kind}Url" value="${escapeHtml(
           settings[`services.${kind}.url`]
-        )}" placeholder="http://192.168.1.20:8989" />
+        )}" placeholder="http://192.168.1.20:8989" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
       </label>
       <label>API key
         <input type="password" name="${kind}ApiKey" value="${escapeHtml(
           settings[`services.${kind}.apiKey`]
-        )}" autocomplete="off" />
+        )}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
       </label>
       <div class="request-actions">
         <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/options/${kind}">Load folders and profiles</button>
@@ -515,12 +538,12 @@ function booksPanel(settings, options) {
       <label>Base URL
         <input type="url" name="bookUrl" value="${escapeHtml(
           settings[`services.${kind}.url`]
-        )}" placeholder="${shelfarr ? 'http://192.168.1.20:8787' : 'http://192.168.1.20:8788'}" />
+        )}" placeholder="${shelfarr ? 'http://192.168.1.20:8787' : 'http://192.168.1.20:8788'}" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
       </label>
       <label>${shelfarr ? 'API token' : 'API key'}
         <input type="password" name="bookApiKey" value="${escapeHtml(
           settings[`services.${kind}.apiKey`]
-        )}" autocomplete="off" placeholder="${shelfarr ? 'shf_…' : ''}" />
+        )}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${shelfarr ? 'shf_…' : ''}" />
       </label>
       ${libraryBlock}
       <div class="request-actions">
@@ -579,10 +602,10 @@ function plexPanel(settings, plexLibraries = []) {
       <input type="hidden" name="plexEnabledSubmitted" value="1" />
       ${switchField({ name: 'plexEnabled', checked: plex.enabled, label: 'Enable Plex integration' })}
       <label>Plex URL
-        <input type="url" name="plexUrl" value="${escapeHtml(settings['plex.url'])}" placeholder="http://192.168.1.20:32400" />
+        <input type="url" name="plexUrl" value="${escapeHtml(settings['plex.url'])}" placeholder="http://192.168.1.20:32400" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
       </label>
       <label>Plex token
-        <input type="password" name="plexToken" value="${escapeHtml(settings['plex.token'])}" autocomplete="off" />
+        <input type="password" name="plexToken" value="${escapeHtml(settings['plex.token'])}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
       </label>
       <input type="hidden" name="plexLoginSubmitted" value="1" />
       ${switchField({ name: 'plexLogin', checked: settings['plex.login'] === 'true', label: 'Allow signing in with Plex' })}
@@ -629,8 +652,8 @@ function userRow(member, actor) {
         .join('')}
     </div>
     <div class="quota">
-      <label>Movie quota <input type="number" name="quotaMovie" min="0" value="${member.quotaMovie}" /></label>
-      <label>Series quota <input type="number" name="quotaTv" min="0" value="${member.quotaTv}" /></label>
+      <label>Movie quota <input type="number" name="quotaMovie" inputmode="numeric" min="0" value="${member.quotaMovie}" /></label>
+      <label>Series quota <input type="number" name="quotaTv" inputmode="numeric" min="0" value="${member.quotaTv}" /></label>
     </div>
     <div class="user-actions">
       <button class="btn btn-sm" type="submit" ${isSelf ? 'disabled' : ''}>Save</button>
@@ -685,10 +708,10 @@ export function settingsBody({
       <fieldset class="panel">
         <legend>API keys</legend>
         <label>TMDB API key
-          <input type="password" name="tmdbApiKey" value="${escapeHtml(settings['tmdb.apiKey'])}" autocomplete="off" placeholder="v3 key or v4 read token" />
+          <input type="password" name="tmdbApiKey" value="${escapeHtml(settings['tmdb.apiKey'])}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="v3 key or v4 read token" />
         </label>
         <label>Google Books API key
-          <input type="password" name="googleBooksApiKey" value="${escapeHtml(settings['books.googleApiKey'])}" autocomplete="off" placeholder="AIza…" />
+          <input type="password" name="googleBooksApiKey" value="${escapeHtml(settings['books.googleApiKey'])}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="AIza…" />
         </label>
         <p class="muted small">A Google Books API key fills the Books tab, search and the calendar with books.
           Audiobooks come from the Apple Books catalogue, because the Google Books API has no audiobook editions.
@@ -749,11 +772,11 @@ export function settingsBody({
           <p class="muted small">Language used for blocklist content scanning (independent of discover settings). Leave every language unticked for All Languages.</p>
         </div>
         <label>Blocklist content with tags
-          <input type="text" name="blocklistTags" value="${escapeHtml(settings['blocklist.tags'])}" placeholder="Search keywords…" />
+          <input type="text" name="blocklistTags" value="${escapeHtml(settings['blocklist.tags'])}" placeholder="Search keywords…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
         </label>
         <p class="muted small">Automatically add content with tags to the blocklist using the "Process Blocklisted Tags" job. Separate tags with commas.</p>
         <label>Limit content blocklisted per tag <span class="badge badge-danger">Advanced</span>
-          <input type="number" name="blocklistLimitPerTag" min="1" max="200" value="${escapeHtml(settings['blocklist.limitPerTag'])}" />
+          <input type="number" name="blocklistLimitPerTag" inputmode="numeric" min="1" max="200" value="${escapeHtml(settings['blocklist.limitPerTag'])}" />
         </label>
         <p class="muted small">The "Process Blocklisted Tags" job will blocklist this many pages into each sort. Larger numbers create a more accurate blocklist, but use more space.</p>
         <div class="stack">
@@ -814,9 +837,9 @@ export function settingsBody({
     <form method="post" action="/settings/users" class="stack panel">
       <h2 style="margin: 0">Add a user</h2>
       <div class="row-grid">
-        <label>Username <input type="text" name="username" required minlength="3" maxlength="40" /></label>
-        <label>Email <input type="email" name="email" required /></label>
-        <label>Password <input type="password" name="password" required minlength="${MIN_PASSWORD_LENGTH}" /></label>
+        <label>Username <input type="text" name="username" required minlength="3" maxlength="40" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+        <label>Email <input type="email" name="email" required inputmode="email" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+        <label>Password <input type="password" name="password" required minlength="${MIN_PASSWORD_LENGTH}" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
         <label>Role
           <select name="role">
             <option value="user">User</option>
@@ -835,7 +858,7 @@ export function settingsBody({
       <fieldset class="panel">
         <legend>Webhook</legend>
         <label>Webhook URL
-          <input type="url" name="webhookUrl" value="${escapeHtml(settings['notifications.webhookUrl'])}" placeholder="https://discord.com/api/webhooks/..." />
+          <input type="url" name="webhookUrl" value="${escapeHtml(settings['notifications.webhookUrl'])}" placeholder="https://discord.com/api/webhooks/..." inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
         </label>
         <label class="checkbox"><input type="checkbox" name="onRequest" ${settings['notifications.onRequest'] === 'true' ? 'checked' : ''} /> <span>New requests</span></label>
         <label class="checkbox"><input type="checkbox" name="onApproval" ${settings['notifications.onApproval'] === 'true' ? 'checked' : ''} /> <span>Approvals and declines</span></label>
@@ -845,28 +868,13 @@ export function settingsBody({
       </fieldset>
       <fieldset class="panel">
         <legend>Email (SMTP)</legend>
+        <input type="hidden" name="smtpEnabledSubmitted" value="1" />
         <label class="checkbox">
           <input type="checkbox" name="smtpEnabled" ${settings['smtp.enabled'] === 'true' ? 'checked' : ''} />
           <span>Send notification email</span>
         </label>
-        <div class="row-grid">
-          <label>Server <input type="text" name="smtpHost" value="${escapeHtml(settings['smtp.host'])}" placeholder="smtp.example.com" /></label>
-          <label>Port <input type="number" name="smtpPort" min="1" max="65535" value="${escapeHtml(settings['smtp.port'])}" /></label>
-          <label>Security
-            <select name="smtpSecurity">
-              <option value="starttls" ${settings['smtp.security'] === 'starttls' ? 'selected' : ''}>STARTTLS (587)</option>
-              <option value="ssl" ${settings['smtp.security'] === 'ssl' ? 'selected' : ''}>Implicit TLS (465)</option>
-              <option value="none" ${settings['smtp.security'] === 'none' ? 'selected' : ''}>None (relay on this host)</option>
-            </select>
-          </label>
-          <label>Username <input type="text" name="smtpUser" value="${escapeHtml(settings['smtp.user'])}" autocomplete="off" /></label>
-          <label>Password <input type="password" name="smtpPassword" value="${escapeHtml(settings['smtp.password'])}" autocomplete="off" /></label>
-          <label>From address <input type="email" name="smtpFrom" value="${escapeHtml(settings['smtp.from'])}" placeholder="discovarr@example.com" /></label>
-          <label>From name <input type="text" name="smtpFromName" value="${escapeHtml(settings['smtp.fromName'])}" /></label>
-          <label><input type="checkbox" name="smtpVerifyTls" ${settings['smtp.verifyTls'] === 'false' ? '' : 'checked'} /> Verify the server certificate</label>
-          <p class="muted small">Leave this on. Turn it off only for a relay on your own network with a self-signed certificate.</p>
-        </div>
-        <p class="muted small">Email goes to the users who turn it on in Account and tick the events they want.</p>
+        ${smtpFields(settings)}
+        <p class="muted small">Email goes to the users who turn it on in Account and tick the events they want. Books sent by email use this same mail server.</p>
         <div class="row">
           <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/mail">Send me a test message</button>
         </div>
@@ -1011,7 +1019,7 @@ export function settingsBody({
                   .join('')}</select>
               </label>
               <label>Type <strong>RESTORE</strong> to confirm
-                <input type="text" name="confirm" autocomplete="off" placeholder="RESTORE" />
+                <input type="text" name="confirm" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="RESTORE" />
               </label>
               <button class="btn btn-sm btn-danger" type="submit">Restore this snapshot</button>
               <p class="muted small">Accounts, requests, settings and keys are replaced by the snapshot and the current database is saved first. Sign-in sessions are left alone, so nobody is signed out by a restore.</p>
@@ -1023,7 +1031,7 @@ export function settingsBody({
           <input type="file" accept=".sqlite,application/vnd.sqlite3" data-db-restore-file />
         </label>
         <label>Type <strong>RESTORE</strong> to confirm
-          <input type="text" autocomplete="off" placeholder="RESTORE" data-db-restore-confirm />
+          <input type="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="RESTORE" data-db-restore-confirm />
         </label>
         <button class="btn btn-sm btn-ghost" type="submit">Upload and restore</button>
         <p class="muted small" data-db-restore-status hidden></p>
@@ -1073,7 +1081,7 @@ export function settingsBody({
             job.lastRun ? escapeHtml(job.lastRun.replace('T', ' ').slice(0, 19)) : 'never'
           }${job.lastResult ? ` · ${escapeHtml(job.lastResult.detail || (job.lastResult.ok ? 'ok' : 'failed'))}` : ''}</p>
           <label>Run every (minutes, 0 disables)
-            <input type="number" name="jobMinutes" min="0" value="${escapeHtml(String(job.minutes))}" />
+            <input type="number" name="jobMinutes" inputmode="numeric" min="0" value="${escapeHtml(String(job.minutes))}" />
           </label>
           <input type="hidden" name="jobEnabledSubmitted" value="1" />
           ${switchField({ name: 'jobEnabled', checked: job.enabled, label: 'Job is enabled' })}
@@ -1127,10 +1135,10 @@ export function settingsBody({
       <fieldset class="panel">
         <legend>Library sync</legend>
         <label>Interval (minutes, 0 disables)
-          <input type="number" name="syncIntervalMinutes" min="0" value="${escapeHtml(settings['sync.intervalMinutes'])}" />
+          <input type="number" name="syncIntervalMinutes" inputmode="numeric" min="0" value="${escapeHtml(settings['sync.intervalMinutes'])}" />
         </label>
         <label>Automatic retries of a failed dispatch
-          <input type="number" name="maxAttempts" min="0" max="10" value="${escapeHtml(settings['requests.maxAttempts'])}" />
+          <input type="number" name="maxAttempts" inputmode="numeric" min="0" max="10" value="${escapeHtml(settings['requests.maxAttempts'])}" />
         </label>
         <p class="muted small">A failed dispatch is retried after two minutes, then four, and so on. At 0 only a manual retry runs.</p>
         <p class="muted small">Last run: ${sync.lastRun ? escapeHtml(sync.lastRun.replace('T', ' ').slice(0, 19)) : 'never'}${sync.running ? ' · running now' : ''}</p>
@@ -1141,10 +1149,10 @@ export function settingsBody({
         <p class="muted small">${cache.files} file(s), ${formatBytes(cache.bytes)}, in <code>${escapeHtml(cache.directory)}</code></p>
         <div class="row-grid">
           <label>Maximum size (MB, 0 = unlimited)
-            <input type="number" name="cacheMaxMb" min="0" value="${escapeHtml(settings['cache.maxMb'])}" />
+            <input type="number" name="cacheMaxMb" inputmode="numeric" min="0" value="${escapeHtml(settings['cache.maxMb'])}" />
           </label>
           <label>Delete images older than (days, 0 = never)
-            <input type="number" name="cacheMaxAgeDays" min="0" value="${escapeHtml(settings['cache.maxAgeDays'])}" />
+            <input type="number" name="cacheMaxAgeDays" inputmode="numeric" min="0" value="${escapeHtml(settings['cache.maxAgeDays'])}" />
           </label>
         </div>
       </fieldset>
@@ -1152,10 +1160,10 @@ export function settingsBody({
         <legend>Database snapshots</legend>
         <div class="row-grid">
           <label>Take one every (days, 0 = never)
-            <input type="number" name="backupIntervalDays" min="0" value="${escapeHtml(String(backup.intervalDays))}" />
+            <input type="number" name="backupIntervalDays" inputmode="numeric" min="0" value="${escapeHtml(String(backup.intervalDays))}" />
           </label>
           <label>Snapshots to keep
-            <input type="number" name="backupKeep" min="1" max="365" value="${escapeHtml(String(backup.keep))}" />
+            <input type="number" name="backupKeep" inputmode="numeric" min="1" max="365" value="${escapeHtml(String(backup.keep))}" />
           </label>
         </div>
         <p class="muted small">Last automatic snapshot: ${
@@ -1185,7 +1193,7 @@ export function settingsBody({
                 job.available === false
                   ? ''
                   : `<button class="btn btn-sm btn-warning" type="button" data-dialog-open="job-${escapeHtml(job.id)}">Edit</button>
-                <form method="post" action="/settings/jobs/${encodeURIComponent(job.id)}/run"><button class="btn btn-sm" type="submit">▶ Run Now</button></form>`
+                <form method="post" action="/settings/jobs/${encodeURIComponent(job.id)}/run"><button class="btn btn-sm" type="submit">${btnIcon('play')}Run Now</button></form>`
               }</td>
             </tr>`
           )
@@ -1217,20 +1225,104 @@ export function settingsBody({
     ${backupPanel}
     ${diagnosticsPanel}`
 
+  const recipients = listBookRecipients()
+  const shelfarr = serviceSummary('shelfarr')
+  const shelfarrReady = shelfarr.enabled && shelfarr.configured
+  const recipientRows = recipients.length
+    ? recipients
+        .map(
+          (recipient) => `<article class="recipient-row">
+            <div class="recipient-main">
+              <strong>${escapeHtml(recipient.email)}</strong>
+              ${recipient.label ? `<span class="muted small">${escapeHtml(recipient.label)}</span>` : ''}
+              ${recipient.isDefault ? '<span class="badge badge-approved">Default</span>' : ''}
+            </div>
+            <div class="request-actions">
+              <form method="post" action="/settings/test/booksmail">
+                <input type="hidden" name="testEmail" value="${escapeHtml(recipient.email)}" />
+                <button class="btn btn-sm btn-ghost" type="submit">Send test</button>
+              </form>
+              ${
+                recipient.isDefault
+                  ? ''
+                  : `<form method="post" action="/settings/books/recipients/default">
+                      <input type="hidden" name="email" value="${escapeHtml(recipient.email)}" />
+                      <button class="btn btn-sm btn-ghost" type="submit">Make default</button>
+                    </form>`
+              }
+              <form method="post" action="/settings/books/recipients/remove">
+                <input type="hidden" name="email" value="${escapeHtml(recipient.email)}" />
+                <button class="btn btn-sm btn-danger" type="submit" data-confirm="Remove this email address?">Remove</button>
+              </form>
+            </div>
+          </article>`
+        )
+        .join('')
+    : '<p class="muted small">No email addresses yet. Add one below.</p>'
+
+  const books = `<form method="post" action="/settings" class="stack">
+      <input type="hidden" name="settingsSection" value="books" />
+      <input type="hidden" name="settingsTab" value="books" />
+      ${saveBar()}
+      <fieldset class="panel">
+        <legend>Send books by email</legend>
+        <input type="hidden" name="booksEmailSubmitted" value="1" />
+        ${switchField({
+          name: 'booksEmailEnabled',
+          checked: settings['books.email.enabled'] === 'true',
+          label: 'Allow books to be sent by email',
+        })}
+        <p class="muted small">Every available ebook gets a <strong>Send to Kindle</strong> button beside its Available badge. Pressing it emails the ebook file straight to the default email address below.</p>
+        ${
+          shelfarrReady
+            ? '<p class="muted small">Discovarr fetches the ebook file from Shelfarr and emails it as an attachment.</p>'
+            : '<p class="alert alert-warn">Sending books needs Shelfarr for the ebook file. Connect Shelfarr in <a class="inline-link" href="/settings?tab=integrations">Settings → Integrations</a> first.</p>'
+        }
+        <p class="muted small">Kindle only accepts mail from an approved sender address. Add the From address below to your Amazon Approved Personal Document E-mail List, and use the @kindle.com address from your Amazon account as a recipient.</p>
+      </fieldset>
+      <fieldset class="panel">
+        <legend>Mail server (SMTP)</legend>
+        ${smtpFields(settings)}
+        <p class="muted small">These are the same mail settings as Settings → Notifications, used for book emails too.</p>
+        <div class="row">
+          <button class="btn btn-sm btn-ghost" type="submit" formaction="/settings/test/booksmail">Send a test message</button>
+        </div>
+      </fieldset>
+    </form>
+
+    <section class="panel">
+      <h2 style="margin: 0">Email addresses</h2>
+      <p class="muted small">Add each Kindle or other email address you want to send books to. You can add as many as you need. The default address receives every book when you press <strong>Send to Kindle</strong>.</p>
+      <div class="recipient-list">${recipientRows}</div>
+      <form method="post" action="/settings/books/recipients" class="stack recipient-add">
+        <h3>Add an email address</h3>
+        <label>Label <span class="muted small">(optional)</span>
+          <input type="text" name="label" maxlength="60" placeholder="My Kindle" autocomplete="off" autocapitalize="sentences" />
+        </label>
+        <label>Email address
+          <input type="email" name="email" required placeholder="reader@kindle.com" inputmode="email" autocomplete="email" autocapitalize="off" autocorrect="off" spellcheck="false" />
+        </label>
+        <label class="checkbox"><input type="checkbox" name="makeDefault" value="on" /> <span>Make this the default</span></label>
+        <button class="btn btn-sm" type="submit">Add email address</button>
+      </form>
+    </section>`
+
   const content =
     current === 'users'
       ? usersTab
       : current === 'notifications'
         ? notifications
-        : current === 'logs'
-          ? logs
-          : current === 'tasks'
-            ? tasks
-            : current === 'about'
-              ? about
-              : current === 'general'
-                ? general
-                : integrations
+        : current === 'books'
+          ? books
+          : current === 'logs'
+            ? logs
+            : current === 'tasks'
+              ? tasks
+              : current === 'about'
+                ? about
+                : current === 'general'
+                  ? general
+                  : integrations
 
   return `<h1>Settings</h1>
     ${alert({ notice, error })}
@@ -1426,14 +1518,22 @@ export function settingsFromBody(body) {
 
   const mailForm =
     section === 'mail' ||
-    (section === 'notifications' &&
-      ['smtpEnabled', 'smtpHost', 'smtpPort', 'smtpSecurity', 'smtpUser', 'smtpPassword', 'smtpFrom', 'smtpFromName'].some(
-        (key) => body[key] !== undefined
-      ))
+    ((section === 'notifications' || section === 'books') &&
+      [
+        'smtpEnabled',
+        'smtpEnabledSubmitted',
+        'smtpHost',
+        'smtpPort',
+        'smtpSecurity',
+        'smtpUser',
+        'smtpPassword',
+        'smtpFrom',
+        'smtpFromName',
+        'smtpVerifyTls',
+      ].some((key) => body[key] !== undefined))
 
   if (mailForm) {
-    input.smtp = {
-      enabled: body.smtpEnabled !== undefined,
+    const smtp = {
       host: body.smtpHost,
       port: body.smtpPort,
       security: body.smtpSecurity,
@@ -1443,6 +1543,16 @@ export function settingsFromBody(body) {
       fromName: body.smtpFromName,
       verifyTls: body.smtpVerifyTls !== undefined,
     }
+    // The Books tab shares the mail server fields but has its own on/off
+    // switch, so it must not turn notification email on or off by accident.
+    if (section !== 'books' || body.smtpEnabledSubmitted !== undefined) {
+      smtp.enabled = body.smtpEnabled !== undefined
+    }
+    input.smtp = smtp
+  }
+
+  if (section === 'books' || body.booksEmailSubmitted !== undefined) {
+    input.booksEmail = { enabled: body.booksEmailEnabled !== undefined }
   }
 
   if (section === 'tasks') {

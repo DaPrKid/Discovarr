@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.1.0'
+export const APP_VERSION = '2.2.0'
 
 // Lifecycle values mirror the enums Seerr uses, so the API and database stay
 // familiar to anyone coming from that codebase.
@@ -141,6 +141,11 @@ export const SETTING_DEFAULTS = Object.freeze({
   'books.googleApiKey': '',
   // The app the single Books settings panel shows: 'readarr' or 'shelfarr'.
   'books.app': 'readarr',
+  // Sending an available ebook to a Kindle email address. Recipients are a
+  // JSON list of { email, label, isDefault }; one address is the default so
+  // the Send to Kindle button can send without asking which address to use.
+  'books.email.enabled': 'false',
+  'books.email.recipients': '[]',
 
   'plex.enabled': 'false',
   'plex.url': '',

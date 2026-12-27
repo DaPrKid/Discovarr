@@ -117,20 +117,95 @@ function encodeHeader(value) {
   return `=?UTF-8?B?${Buffer.from(text, 'utf8').toString('base64')}?=`
 }
 
-function buildMessage({ from, fromName, to, subject, text }) {
+// Headers and attachment names are ASCII on the wire; keep them printable and
+// on one line so a title cannot inject a header or break the MIME boundary.
+function safeFilename(value) {
+  const raw = String(value ?? '')
+    .split(/[\\/]/)
+    .pop()
+    .replace(/[^\x20-\x7E]/g, '_')
+    .replace(/["\\\r\n]/g, '_')
+    .replace(/^\.+/, '')
+    .trim()
+  return raw.slice(0, 180) || 'attachment'
+}
+
+function attachmentType(filename) {
+  const ext = String(filename ?? '')
+    .toLowerCase()
+    .split('.')
+    .pop()
+  const types = {
+    epub: 'application/epub+zip',
+    pdf: 'application/pdf',
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    txt: 'text/plain',
+    rtf: 'application/rtf',
+    html: 'text/html',
+    htm: 'text/html',
+    mobi: 'application/x-mobipocket-ebook',
+  }
+  return types[ext] ?? 'application/octet-stream'
+}
+
+function base64Body(buffer) {
+  return Buffer.from(buffer).toString('base64').replace(/(.{76})/g, '$1\r\n')
+}
+
+function buildMessage({ from, fromName, to, subject, text, attachments = [] }) {
   const headers = [
     `From: ${fromName ? `${encodeHeader(fromName)} ` : ''}<${from}>`,
     `To: <${to}>`,
     `Subject: ${encodeHeader(subject)}`,
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=utf-8',
-    'Content-Transfer-Encoding: 8bit',
-    `Date: ${new Date().toUTCString()}`,
-    `Message-ID: <${Date.now()}.${Math.random().toString(36).slice(2)}@discovarr>`,
   ]
 
+  const list = (Array.isArray(attachments) ? attachments : []).filter(Boolean)
+  let content
+
+  if (list.length === 0) {
+    headers.push('Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: 8bit')
+    content = String(text ?? '')
+  } else {
+    const boundary = `----discovarr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+    headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`)
+
+    const parts = [
+      `--${boundary}`,
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      String(text ?? ''),
+    ]
+
+    for (const attachment of list) {
+      const filename = safeFilename(attachment.filename)
+      const contentType = String(attachment.contentType || '').trim() || attachmentType(filename)
+      const bytes = Buffer.isBuffer(attachment.content)
+        ? attachment.content
+        : Buffer.from(attachment.content ?? '')
+      parts.push(
+        `--${boundary}`,
+        `Content-Type: ${contentType}; name="${filename}"`,
+        'Content-Transfer-Encoding: base64',
+        `Content-Disposition: attachment; filename="${filename}"`,
+        '',
+        base64Body(bytes)
+      )
+    }
+
+    parts.push(`--${boundary}--`, '')
+    content = parts.join('\r\n')
+  }
+
+  headers.push(
+    `Date: ${new Date().toUTCString()}`,
+    `Message-ID: <${Date.now()}.${Math.random().toString(36).slice(2)}@discovarr>`
+  )
+
   // Dot-stuffing: a line that is a single "." would end the DATA block.
-  const body = String(text ?? '')
+  const body = content
     .replace(/\r\n/g, '\n')
     .split('\n')
     .map((line) => (line.startsWith('.') ? `.${line}` : line))
@@ -140,7 +215,19 @@ function buildMessage({ from, fromName, to, subject, text }) {
 }
 
 export async function sendMail(
-  { host, port = 587, security = 'starttls', user = '', password = '', from, fromName = 'Discovarr', to, subject, text },
+  {
+    host,
+    port = 587,
+    security = 'starttls',
+    user = '',
+    password = '',
+    from,
+    fromName = 'Discovarr',
+    to,
+    subject,
+    text,
+    attachments = [],
+  },
   { timeoutMs = DEFAULT_TIMEOUT, tlsOptions = {} } = {}
 ) {
   if (!host) throw new Error('No mail server host configured')
@@ -198,7 +285,7 @@ export async function sendMail(
   await session.command(`MAIL FROM:<${from}>`, [250])
   await session.command(`RCPT TO:<${to}>`, [250, 251])
   await session.command('DATA', [354])
-  session.write(buildMessage({ from, fromName, to, subject, text }))
+  session.write(buildMessage({ from, fromName, to, subject, text, attachments }))
   reply = await session.read()
   if (reply.code !== 250) throw new Error(`Mail server rejected the message: ${reply.code} ${reply.text}`)
 
