@@ -220,7 +220,7 @@ db.exec(`
  * (which reads as version 0) and is written to be safe to re-run, because those
  * installs already hold most of these columns.
  */
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 const MIGRATIONS = [
   [
@@ -315,6 +315,33 @@ const MIGRATIONS = [
       // series have neither, so the columns start empty.
       ensureColumn('media', 'publisher', "TEXT NOT NULL DEFAULT ''")
       ensureColumn('media', 'page_count', 'INTEGER')
+    },
+  ],
+  [
+    10,
+    'Kindle send history',
+    () => {
+      // One row per Send to Kindle attempt. The book page and the Books
+      // settings tab read the latest state from here, and a failed row can be
+      // retried after the user has fixed the cause.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS kindle_sends (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER,
+          media_id INTEGER,
+          title TEXT NOT NULL,
+          recipient TEXT NOT NULL,
+          filename TEXT NOT NULL DEFAULT '',
+          size INTEGER NOT NULL DEFAULT 0,
+          format TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending',
+          error TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_kindle_sends_media ON kindle_sends (media_id);
+        CREATE INDEX IF NOT EXISTS idx_kindle_sends_created ON kindle_sends (created_at);
+      `)
     },
   ],
 ]
@@ -1319,6 +1346,7 @@ export const RESTORE_TABLES = Object.freeze([
   'api_tokens',
   'push_keys',
   'push_subscriptions',
+  'kindle_sends',
   'audit_log',
 ])
 
@@ -1397,6 +1425,93 @@ export function listRetryQueue({ userId = null, limit = 50 } = {}) {
     )
     .all(...params)
     .map(mapRequest)
+}
+
+// ---------------------------------------------------------------------------
+// Kindle send history
+// ---------------------------------------------------------------------------
+
+function mapKindleSend(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    userId: row.user_id ?? null,
+    mediaId: row.media_id ?? null,
+    title: row.title,
+    recipient: row.recipient,
+    filename: row.filename ?? '',
+    size: Number(row.size) || 0,
+    format: row.format ?? '',
+    status: row.status,
+    error: row.error ?? '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+export function createKindleSend({ userId = null, mediaId = null, title, recipient, filename = '', size = 0, format = '' }) {
+  const now = timestamp()
+  const info = db
+    .prepare(
+      `INSERT INTO kindle_sends (user_id, media_id, title, recipient, filename, size, format, status, error, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?)`
+    )
+    .run(
+      userId ? Number(userId) : null,
+      mediaId ? Number(mediaId) : null,
+      String(title ?? 'book'),
+      String(recipient ?? ''),
+      String(filename ?? ''),
+      Number(size) || 0,
+      String(format ?? ''),
+      now,
+      now
+    )
+  return getKindleSend(Number(info.lastInsertRowid))
+}
+
+export function getKindleSend(id) {
+  return mapKindleSend(db.prepare('SELECT * FROM kindle_sends WHERE id = ?').get(Number(id)))
+}
+
+export function updateKindleSend(id, fields = {}) {
+  const current = getKindleSend(id)
+  if (!current) return null
+  const next = {
+    filename: fields.filename ?? current.filename,
+    size: fields.size ?? current.size,
+    format: fields.format ?? current.format,
+    status: fields.status ?? current.status,
+    error: fields.error ?? current.error,
+  }
+  db.prepare(
+    'UPDATE kindle_sends SET filename = ?, size = ?, format = ?, status = ?, error = ?, updated_at = ? WHERE id = ?'
+  ).run(next.filename, Number(next.size) || 0, next.format, next.status, next.error, timestamp(), Number(id))
+  return getKindleSend(id)
+}
+
+export function listKindleSends(limit = 50) {
+  return db
+    .prepare('SELECT * FROM kindle_sends ORDER BY id DESC LIMIT ?')
+    .all(Math.max(1, Number(limit) || 50))
+    .map(mapKindleSend)
+}
+
+export function latestKindleSendForMedia(mediaId) {
+  return mapKindleSend(
+    db.prepare('SELECT * FROM kindle_sends WHERE media_id = ? ORDER BY id DESC LIMIT 1').get(Number(mediaId))
+  )
+}
+
+/** Sends left pending by a restart cannot finish, so they become failed and can be retried. */
+export function failPendingKindleSends() {
+  return Number(
+    db
+      .prepare(
+        "UPDATE kindle_sends SET status = 'failed', error = 'Discovarr restarted before the send finished', updated_at = ? WHERE status = 'pending'"
+      )
+      .run(timestamp()).changes
+  )
 }
 
 // ---------------------------------------------------------------------------

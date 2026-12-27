@@ -1227,7 +1227,31 @@ export function settingsBody({
 
   const recipients = listBookRecipients()
   const shelfarr = serviceSummary('shelfarr')
+  const readarr = serviceSummary('readarr')
   const shelfarrReady = shelfarr.enabled && shelfarr.configured
+  const readarrReady = readarr.enabled && readarr.configured
+  const sendingReady = shelfarrReady || readarrReady
+  const sends = store.listKindleSends(50)
+  const sendStatusClass = { sent: 'badge-approved', pending: 'badge-pending', failed: 'badge-danger' }
+  const sendRows = sends.length
+    ? sends
+        .map(
+          (send) => `<tr>
+            <td data-label="Book">${send.mediaId ? `<a class="inline-link" href="/media/${escapeHtml(String(send.mediaId))}">${escapeHtml(send.title)}</a>` : escapeHtml(send.title)}</td>
+            <td data-label="Address">${escapeHtml(send.recipient)}</td>
+            <td data-label="File">${escapeHtml(send.filename || '—')}</td>
+            <td data-label="Size">${send.size ? escapeHtml(formatBytes(send.size)) : '—'}</td>
+            <td data-label="Status"><span class="badge ${sendStatusClass[send.status] ?? 'badge-info'}">${escapeHtml(send.status)}</span>${send.error ? `<div class="muted small">${escapeHtml(send.error)}</div>` : ''}</td>
+            <td data-label="Time">${escapeHtml(String(send.createdAt ?? '').replace('T', ' ').slice(0, 19))}</td>
+            <td data-label="">${
+              send.status === 'failed'
+                ? `<form method="post" action="/settings/books/sends/${escapeHtml(String(send.id))}/retry"><button class="btn btn-sm" type="submit">Retry</button></form>`
+                : ''
+            }</td>
+          </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="7" class="muted">No books sent yet.</td></tr>'
   const recipientRows = recipients.length
     ? recipients
         .map(
@@ -1272,12 +1296,30 @@ export function settingsBody({
           checked: settings['books.email.enabled'] === 'true',
           label: 'Allow books to be sent by email',
         })}
-        <p class="muted small">Every available ebook gets a <strong>Send to Kindle</strong> button beside its Available badge. Pressing it emails the ebook file straight to the default email address below.</p>
+        <p class="muted small">Every available ebook gets a <strong>Send to Kindle</strong> button beside its Available badge. Pick an address beside the button when you have more than one, or send to the default address chosen below. The button shows <strong>Sending…</strong>, then <strong>Sent</strong> or <strong>Failed</strong>.</p>
         ${
-          shelfarrReady
-            ? '<p class="muted small">Discovarr fetches the ebook file from Shelfarr and emails it as an attachment.</p>'
-            : '<p class="alert alert-warn">Sending books needs Shelfarr for the ebook file. Connect Shelfarr in <a class="inline-link" href="/settings?tab=integrations">Settings → Integrations</a> first.</p>'
+          sendingReady
+            ? `<p class="muted small">${
+                shelfarrReady
+                  ? 'Discovarr fetches the ebook file from Shelfarr and emails it as an attachment.'
+                  : 'Discovarr reads the ebook file Readarr holds and emails it as an attachment.'
+              }${shelfarrReady && readarrReady ? ' Readarr is the fallback when Shelfarr has no file.' : ''}</p>`
+            : '<p class="alert alert-warn">Sending books needs Readarr or Shelfarr for the ebook file. Connect one in <a class="inline-link" href="/settings?tab=integrations">Settings → Integrations</a> first.</p>'
         }
+        ${
+          readarrReady
+            ? '<p class="muted small">Readarr reports the file path on its own server. If Discovarr runs in another container and sees that folder under a different path, enter the folder Discovarr can read in <strong>Book folder</strong> below.</p>'
+            : ''
+        }
+        <label>Book folder <span class="muted small">(optional, for Readarr)</span>
+          <input type="text" name="booksEmailFolder" value="${escapeHtml(settings['books.email.folder'])}" placeholder="/books" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+        </label>
+        ${switchField({
+          name: 'booksEmailAuto',
+          checked: settings['books.email.auto'] === 'true',
+          label: 'Send a requested book to Kindle when it becomes available',
+        })}
+        <p class="muted small">When this is on, a book this account requested goes to the default address as soon as the library sync finds the ebook file, with no extra tap. Each automatic send logs and notifies the user.</p>
         <p class="muted small">Kindle only accepts mail from an approved sender address. Add the From address below to your Amazon Approved Personal Document E-mail List, and use the @kindle.com address from your Amazon account as a recipient.</p>
       </fieldset>
       <fieldset class="panel">
@@ -1292,7 +1334,7 @@ export function settingsBody({
 
     <section class="panel">
       <h2 style="margin: 0">Email addresses</h2>
-      <p class="muted small">Add each Kindle or other email address you want to send books to. You can add as many as you need. The default address receives every book when you press <strong>Send to Kindle</strong>.</p>
+      <p class="muted small">Add each Kindle or other email address you want to send books to. You can add as many as you need. The default address is picked first beside every <strong>Send to Kindle</strong> button and receives automatic sends.</p>
       <div class="recipient-list">${recipientRows}</div>
       <form method="post" action="/settings/books/recipients" class="stack recipient-add">
         <h3>Add an email address</h3>
@@ -1305,6 +1347,15 @@ export function settingsBody({
         <label class="checkbox"><input type="checkbox" name="makeDefault" value="on" /> <span>Make this the default</span></label>
         <button class="btn btn-sm" type="submit">Add email address</button>
       </form>
+    </section>
+
+    <section class="panel">
+      <h2 style="margin: 0">Send history</h2>
+      <p class="muted small">The last 50 Send to Kindle sends, newest first. Failed sends can be retried once the cause is fixed.</p>
+      <table class="table kindle-history">
+        <thead><tr><th>Book</th><th>Address</th><th>File</th><th>Size</th><th>Status</th><th>Time</th><th></th></tr></thead>
+        <tbody>${sendRows}</tbody>
+      </table>
     </section>`
 
   const content =
@@ -1552,7 +1603,11 @@ export function settingsFromBody(body) {
   }
 
   if (section === 'books' || body.booksEmailSubmitted !== undefined) {
-    input.booksEmail = { enabled: body.booksEmailEnabled !== undefined }
+    input.booksEmail = {
+      enabled: body.booksEmailEnabled !== undefined,
+      ...(section === 'books' ? { auto: body.booksEmailAuto !== undefined } : {}),
+      ...(body.booksEmailFolder !== undefined ? { folder: body.booksEmailFolder } : {}),
+    }
   }
 
   if (section === 'tasks') {

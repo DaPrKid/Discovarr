@@ -113,8 +113,10 @@ import { importSettings, redactSettings } from './settingsfile.js'
 import { sendTestMail } from './notifications.js'
 import {
   addBookRecipient,
+  kindleSendState,
   queueBookEmail,
   removeBookRecipient,
+  retryBookEmail,
   sendTestBookEmail,
   setDefaultBookRecipient,
 } from './kindle.js'
@@ -2216,6 +2218,7 @@ function booksBody({ items, filters, page, totalPages, enabled, configured, cata
       <form class="search" method="get" action="/books" data-search-auto>
         <input type="search" name="q" value="${escapeHtml(filters.q)}" placeholder="Search title, author, ISBN or ASIN" aria-label="Search books by title, author, ISBN or ASIN" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
         ${hiddenFields}
+        <button class="btn btn-ghost barcode-scan-btn" type="button" data-barcode-scan hidden aria-label="Scan a book barcode" title="Scan an ISBN barcode with the camera"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 8V6a2 2 0 0 1 2-2h3M20 8V6a2 2 0 0 0-2-2h-3M4 16v2a2 2 0 0 0 2 2h3M20 16v2a2 2 0 0 1-2 2h-3"/><path d="M7 9v6m3-6v6m4-6v6m3-6v6"/></svg>Scan barcode</button>
         <button class="btn btn-ghost" type="submit">Search</button>
         <button class="btn btn-ghost search-cancel" type="button" data-search-cancel hidden>Cancel</button>
         <span class="search-state" role="status" aria-live="polite" data-search-status hidden></span>
@@ -2225,7 +2228,14 @@ function booksBody({ items, filters, page, totalPages, enabled, configured, cata
     ${onlineNote ? `<p class="alert alert-warn">${escapeHtml(onlineNote)}</p>` : ''}
     ${grid}
     ${pagination({ page, totalPages, basePath: '/books', params: bookQuery(filters), center: true })}
-  </div>`
+  </div>
+  <dialog class="scan-dialog" data-barcode-dialog aria-label="Scan a book barcode">
+    <div class="scan-frame">
+      <video class="scan-video" data-barcode-video playsinline muted></video>
+      <p class="muted small" data-barcode-status role="status" aria-live="polite">Hold the book's barcode in the frame.</p>
+      <button class="btn btn-sm btn-ghost" type="button" data-barcode-close>Close</button>
+    </div>
+  </dialog>`
 }
 
 /** One book: the same frame as a film page, with the request and its siblings. */
@@ -4076,46 +4086,103 @@ export function registerPageRoutes(router) {
       }
     }
 
+    // One search box finds films, series, books and audiobooks. An ISBN or
+    // ASIN search shows only the book it names, like the Books page.
+    const unifiedSearch = Boolean(query) && requestedType === 'all'
+    const identifier = unifiedSearch ? parseBookIdentifier(query) : null
+    let identifierIds = null
+    if (unifiedSearch && bookCatalogConfigured()) {
+      const imported = await importBookCatalog({ query }).catch(() => null)
+      if (identifier) identifierIds = new Set(imported?.ids ?? [])
+    }
+    const bookItems = unifiedSearch
+      ? groupBookEditions(
+          filterBooks(
+            mergeBookShelf([
+              ...getCatalog({ type: MediaType.BOOK, userId: user.id }),
+              ...getCatalog({ type: MediaType.AUDIOBOOK, userId: user.id }),
+            ]),
+            {
+              q: query,
+              type: 'all',
+              available: false,
+              author: '',
+              genre: '',
+              from: null,
+              to: null,
+              sort: 'release',
+            },
+            identifierIds
+          )
+        )
+          .slice(0, 8)
+          .map((item) => ({ item, local: item }))
+      : []
+
     if (!filtered) {
-      const local = getCatalog({ type: requestedType, query, userId: user.id })
-      // Discover is films and series. A book has its own page and a book field
-      // must never reach the film grid, even when the local catalog is the
-      // source because TMDB is not configured.
-      items = (requestedType === 'all'
-        ? local.filter((item) => item.mediaType === MediaType.MOVIE || item.mediaType === MediaType.TV)
-        : local
-      ).map((item) => ({ item, local: item }))
+      const identifierOnly = Boolean(identifier && identifierIds && identifierIds.size)
+      if (identifierOnly) {
+        items = bookItems
+        source = 'local'
+        totalPages = 1
+        currentPage = 1
+      } else {
+        const local = getCatalog({ type: requestedType, query, userId: user.id })
+        // Discover is films and series. A book has its own page and a book field
+        // must never reach the film grid, even when the local catalog is the
+        // source because TMDB is not configured. A search is the exception:
+        // it mixes book and film results in the one grid.
+        const filmLocal = local.filter(
+          (item) => item.mediaType === MediaType.MOVIE || item.mediaType === MediaType.TV
+        )
+        items = (unifiedSearch
+          ? filmLocal
+          : requestedType === 'all'
+            ? filmLocal
+            : local
+        ).map((item) => ({ item, local: item }))
+        if (unifiedSearch) items = [...bookItems, ...items]
 
-      // Books have no TMDB feed: their list is the Readarr shelf, already in
-      // the local catalog above.
-      if (configured && requestedType !== MediaType.BOOK && requestedType !== MediaType.AUDIOBOOK) {
-        try {
-          const found = query
-            ? await searchPage(query, requestedType, page)
-            : await trendingPage(requestedType, page)
-          source = 'tmdb'
-          totalPages = found.totalPages
-          currentPage = Math.min(found.page, found.totalPages)
-          const visible = query ? found.items : filterDiscoverItems(found.items)
-          items = visible.map((item) => ({ item, local: store.getMediaByTmdb(item.tmdbId, item.mediaType) }))
-          // Seeded rows have no artwork; the first browse fills it in from TMDB so
-          // posters keep working on later visits without another lookup.
-          for (const { item, local } of items) {
-            if (local && !local.posterPath && item.posterPath) {
-              store.setMediaArtwork(local.id, item.posterPath, item.backdropPath ?? null)
+        // Books have no TMDB feed: their list is the Readarr shelf, already in
+        // the local catalog above.
+        if (configured && requestedType !== MediaType.BOOK && requestedType !== MediaType.AUDIOBOOK) {
+          try {
+            const found = query
+              ? await searchPage(query, requestedType, page)
+              : await trendingPage(requestedType, page)
+            source = 'tmdb'
+            totalPages = found.totalPages
+            currentPage = Math.min(found.page, found.totalPages)
+            const visible = query ? found.items : filterDiscoverItems(found.items)
+            const filmItems = visible.map((item) => ({
+              item,
+              local: store.getMediaByTmdb(item.tmdbId, item.mediaType),
+            }))
+            items = unifiedSearch && page === 1 ? [...bookItems, ...filmItems] : filmItems
+            // Seeded rows have no artwork; the first browse fills it in from TMDB so
+            // posters keep working on later visits without another lookup.
+            for (const { item, local } of filmItems) {
+              if (local && !local.posterPath && item.posterPath) {
+                store.setMediaArtwork(local.id, item.posterPath, item.backdropPath ?? null)
+              }
             }
+          } catch (tmdbError) {
+            source = 'local'
+            error = `TMDB unavailable, showing the local catalog: ${tmdbError.message}`
+            const fallback = getCatalog({ type: requestedType, query, userId: user.id })
+            const filmFallback = fallback.filter(
+              (item) => item.mediaType === MediaType.MOVIE || item.mediaType === MediaType.TV
+            )
+            items = (unifiedSearch ? filmFallback : fallback).map((item) => ({ item, local: item }))
+            if (unifiedSearch) items = [...bookItems, ...items]
           }
-        } catch (tmdbError) {
-          source = 'local'
-          error = `TMDB unavailable, showing the local catalog: ${tmdbError.message}`
-          items = getCatalog({ type: requestedType, query, userId: user.id }).map((item) => ({ item, local: item }))
         }
-      }
 
-      if (source === 'local') {
-        totalPages = Math.max(1, Math.ceil(items.length / PER_PAGE))
-        currentPage = Math.min(page, totalPages)
-        items = items.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE)
+        if (source === 'local') {
+          totalPages = Math.max(1, Math.ceil(items.length / PER_PAGE))
+          currentPage = Math.min(page, totalPages)
+          items = items.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE)
+        }
       }
     }
 
@@ -4317,6 +4384,15 @@ export function registerPageRoutes(router) {
     }
   })
 
+  router.get('/api/v1/kindle/status', ({ req, res, url }) => {
+    requireUser(req)
+    const mediaId = Number(url.searchParams.get('mediaId') ?? url.searchParams.get('media'))
+    if (!Number.isInteger(mediaId) || mediaId <= 0) {
+      return sendJson(res, 400, { error: 'A book id is required' })
+    }
+    sendJson(res, 200, kindleSendState(mediaId), { 'cache-control': 'private, no-store' })
+  })
+
   router.get('/search/suggest', async ({ req, res, url }) => {
     const user = currentUser(req)
     if (!user) {
@@ -4360,14 +4436,15 @@ export function registerPageRoutes(router) {
           ...getCatalog({ type: MediaType.BOOK, query, userId: user.id }),
           ...getCatalog({ type: MediaType.AUDIOBOOK, query, userId: user.id }),
         ])
-        const seen = new Set(found.map((item) => `${item.mediaType}:${item.tmdbId}`))
-        for (const book of books) {
-          const key = `${book.mediaType}:${book.tmdbId}`
-          if (!seen.has(key)) {
-            seen.add(key)
-            found.push(book)
-          }
+        const combined = []
+        const seen = new Set()
+        for (const entry of [...books, ...found]) {
+          const key = `${entry.mediaType}:${entry.tmdbId}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          combined.push(entry)
         }
+        found = combined
       }
     }
     if (!found.length) {
@@ -4667,7 +4744,7 @@ export function registerPageRoutes(router) {
     const returnTo = safeReturn(body.returnTo, `/media/${params.id}`)
 
     try {
-      const result = queueBookEmail(Number(params.id), user)
+      const result = queueBookEmail(Number(params.id), user, { email: body.recipient })
       redirect(res, withMessage(returnTo, 'notice', `Sending “${result.title}” to ${result.recipient}…`))
     } catch (error) {
       failure(res, returnTo, error)
@@ -5528,6 +5605,17 @@ export function registerPageRoutes(router) {
     try {
       removeBookRecipient(body.email, actor)
       redirect(res, withMessage('/settings?tab=books', 'notice', 'Email address removed'))
+    } catch (error) {
+      failure(res, '/settings?tab=books', error)
+    }
+  })
+
+  router.post('/settings/books/sends/:id/retry', async ({ req, res, params }) => {
+    const actor = requirePermission(req, Permission.MANAGE_SETTINGS, 'You cannot change settings')
+
+    try {
+      const result = retryBookEmail(Number(params.id), actor)
+      redirect(res, withMessage('/settings?tab=books', 'notice', `Sending “${result.title}” to ${result.recipient}…`))
     } catch (error) {
       failure(res, '/settings?tab=books', error)
     }

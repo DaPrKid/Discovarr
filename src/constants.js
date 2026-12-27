@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.2.0'
+export const APP_VERSION = '2.3.0'
 
 // Lifecycle values mirror the enums Seerr uses, so the API and database stay
 // familiar to anyone coming from that codebase.
@@ -146,6 +146,12 @@ export const SETTING_DEFAULTS = Object.freeze({
   // the Send to Kindle button can send without asking which address to use.
   'books.email.enabled': 'false',
   'books.email.recipients': '[]',
+  // Send a book to the default address as soon as the requesting user's book
+  // becomes available in the library sync.
+  'books.email.auto': 'false',
+  // Optional folder Discovarr can read. It maps Readarr's book paths when the
+  // two containers see the book library under different mount points.
+  'books.email.folder': '',
 
   'plex.enabled': 'false',
   'plex.url': '',

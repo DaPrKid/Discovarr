@@ -1,10 +1,11 @@
-import { extname } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { MediaStatus, MediaType } from './constants.js'
 import * as store from './db.js'
 import { HttpError } from './http.js'
 import { sendMail } from './mail.js'
-import { downloadShelfarrBookFile, findShelfarrBook, serviceSummary } from './services.js'
+import { downloadShelfarrBookFile, findReadarrBook, findShelfarrBook, serviceSummary } from './services.js'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
@@ -36,10 +37,25 @@ export function shelfarrSendingReady() {
   return shelfarr.enabled && shelfarr.configured
 }
 
+/** Sending can also read the ebook file Readarr holds. */
+export function readarrSendingReady() {
+  const readarr = serviceSummary('readarr')
+  return readarr.enabled && readarr.configured
+}
+
+/** True when there is any connected app that can supply an ebook file. */
+export function sendingReady() {
+  return shelfarrSendingReady() || readarrSendingReady()
+}
+
 /** True when a book page or card should show the Send to Kindle button. */
 export function kindleButtonReady() {
-  return bookEmailEnabled() && shelfarrSendingReady()
+  return bookEmailEnabled() && sendingReady()
 }
+
+// A send that was still pending when the process stopped can never finish.
+// Mark it failed so the user can retry it from Send history.
+store.failPendingKindleSends()
 
 // ---------------------------------------------------------------------------
 // Kindle email addresses
@@ -173,14 +189,14 @@ function fileFormat(file) {
 }
 
 /** The ebook file Kindle can take: EPUB first, then PDF and the other documents. */
-function chooseEbookFile(book) {
+function chooseEbookFile(book, source = 'Shelfarr') {
   const files = Array.isArray(book?.files)
     ? book.files
     : book?.file
       ? [book.file]
       : []
   if (files.length === 0) {
-    throw new Error('Shelfarr has no ebook file for this book')
+    throw new Error(`${source} has no ebook file for this book`)
   }
 
   const candidates = files.map((file) => ({ file, format: fileFormat(file) }))
@@ -190,7 +206,7 @@ function chooseEbookFile(book) {
 
   if (supported.length === 0) {
     const held = [...new Set(candidates.map((candidate) => String(candidate.format || 'unknown').toUpperCase()))]
-    throw new Error(`Kindle accepts EPUB and PDF files; Shelfarr holds ${held.join(', ')}`)
+    throw new Error(`Kindle accepts EPUB and PDF files; ${source} holds ${held.join(', ')}`)
   }
   return supported[0]
 }
@@ -232,23 +248,129 @@ function smtpMissing() {
   return !String(mail.host ?? '').trim() || !String(mail.from ?? '').trim()
 }
 
-async function deliverBook({ media, user, recipient }) {
+function insideFolder(folder, candidate) {
+  const rel = relative(folder, candidate)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+/** The local path for a file Readarr reports, mapped through Book folder when set. */
+function resolveReadarrPath(filePath, book) {
+  const raw = String(filePath ?? '').trim()
+  if (!raw) throw new Error('Readarr did not report a file path for this book')
+
+  const direct = isAbsolute(raw) ? resolve(raw) : null
+  const localFolder = String(store.getSetting('books.email.folder') ?? '').trim()
+  const candidates = []
+
+  if (localFolder) {
+    const folder = resolve(localFolder)
+    if (isAbsolute(raw)) {
+      const roots = [book?.rootFolderPath, book?.author?.rootFolderPath, serviceSummary('readarr').rootFolder]
+        .filter(Boolean)
+        .map(String)
+      for (const root of roots) {
+        const rel = relative(resolve(root), resolve(raw))
+        if (rel && !rel.startsWith('..') && !isAbsolute(rel)) candidates.push(join(folder, rel))
+      }
+      candidates.push(join(folder, basename(raw)))
+    } else {
+      candidates.push(join(folder, raw))
+    }
+  }
+  if (direct) candidates.push(direct)
+
+  const readable = [...new Set(candidates)].filter((candidate) => {
+    try {
+      return existsSync(candidate) && statSync(candidate).isFile()
+    } catch {
+      return false
+    }
+  })
+
+  if (!readable.length) {
+    throw new Error(
+      'Discovarr cannot read the ebook file on disk. Set Book folder in Settings → Books to the folder Discovarr can read.'
+    )
+  }
+
+  if (localFolder) {
+    const folder = resolve(localFolder)
+    const mapped = readable.find((candidate) => insideFolder(folder, resolve(candidate)))
+    if (mapped) return mapped
+  }
+  return readable[0]
+}
+
+async function readShelfarrEbook(media) {
+  const book = await findShelfarrBook(media)
+  if (!book) throw new Error(`Shelfarr does not have an available file for “${media.title}”`)
+
+  const { file, format } = chooseEbookFile(book, 'Shelfarr')
+  const bookId = Number(book.id) || Number(media.externalId)
+  const download = await downloadShelfarrBookFile(bookId, file?.id ?? file?.file_id ?? null)
+  if (download.buffer.length > MAX_ATTACHMENT_BYTES) {
+    throw new Error('The ebook file is larger than 50 MB, which is Kindle’s mail limit')
+  }
+  return {
+    buffer: download.buffer,
+    format,
+    contentType: MIME_TYPES[format] ?? download.contentType,
+  }
+}
+
+async function readReadarrEbook(media) {
+  const found = await findReadarrBook(media)
+  if (!found) throw new Error(`Readarr does not hold “${media.title}”`)
+  if (!found.files.length) throw new Error(`Readarr has no ebook file for “${media.title}” yet`)
+
+  const { file, format } = chooseEbookFile({ files: found.files }, 'Readarr')
+  const filePath = resolveReadarrPath(file?.path ?? file?.file ?? file?.filename, found.book)
+  const stats = statSync(filePath)
+  if (stats.size > MAX_ATTACHMENT_BYTES) {
+    throw new Error('The ebook file is larger than 50 MB, which is Kindle’s mail limit')
+  }
+  const buffer = readFileSync(filePath)
+  if (!buffer.length) throw new Error('The ebook file on disk is empty')
+  return { buffer, format, contentType: MIME_TYPES[format] ?? 'application/octet-stream' }
+}
+
+async function readEbookFile(media) {
+  const shelfarr = shelfarrSendingReady()
+  const readarr = readarrSendingReady()
+  if (!shelfarr && !readarr) {
+    throw new Error('Connect Readarr or Shelfarr in Settings → Integrations so Discovarr can read the ebook file')
+  }
+
+  let firstError = null
+  if (shelfarr) {
+    try {
+      return await readShelfarrEbook(media)
+    } catch (error) {
+      if (!readarr) throw error
+      firstError = error
+    }
+  }
+  if (readarr) {
+    try {
+      return await readReadarrEbook(media)
+    } catch (error) {
+      if (!firstError) throw error
+      throw new Error(`${firstError.message}. ${error.message}`)
+    }
+  }
+  throw firstError ?? new Error('No ebook source is ready')
+}
+
+async function deliverBook({ sendId, media, user, recipient }) {
   try {
-    if (!shelfarrSendingReady()) {
-      throw new Error('Connect Shelfarr in Settings → Integrations so Discovarr can fetch the ebook file')
-    }
+    const ebook = await readEbookFile(media)
+    const filename = attachmentFilename(media.title, ebook.format)
+    store.updateKindleSend(sendId, {
+      filename,
+      size: ebook.buffer.length,
+      format: ebook.format,
+    })
 
-    const book = await findShelfarrBook(media)
-    if (!book) throw new Error(`Shelfarr does not have an available file for “${media.title}”`)
-
-    const { file, format } = chooseEbookFile(book)
-    const bookId = Number(book.id) || Number(media.externalId)
-    const download = await downloadShelfarrBookFile(bookId, file?.id ?? file?.file_id ?? null)
-    if (download.buffer.length > MAX_ATTACHMENT_BYTES) {
-      throw new Error('The ebook file is larger than 50 MB, which is Kindle’s mail limit')
-    }
-
-    const filename = attachmentFilename(media.title, format)
     const mail = smtpSettings()
     const text = `Attached is “${media.title}”${media.author ? ` by ${media.author}` : ''}.\n\nSent from ${mail.appName} to ${recipient.email}.`
 
@@ -267,8 +389,8 @@ async function deliverBook({ media, user, recipient }) {
         attachments: [
           {
             filename,
-            content: download.buffer,
-            contentType: MIME_TYPES[format] ?? download.contentType,
+            content: ebook.buffer,
+            contentType: ebook.contentType,
           },
         ],
       },
@@ -278,7 +400,14 @@ async function deliverBook({ media, user, recipient }) {
       }
     )
 
-    const size = sizeLabel(download.buffer.length)
+    const size = sizeLabel(ebook.buffer.length)
+    store.updateKindleSend(sendId, {
+      status: 'sent',
+      filename,
+      size: ebook.buffer.length,
+      format: ebook.format,
+      error: '',
+    })
     store.recordAudit(
       user?.id ?? null,
       'kindle.sent',
@@ -295,6 +424,7 @@ async function deliverBook({ media, user, recipient }) {
     return { ok: true }
   } catch (error) {
     const message = error?.message || 'Unknown error'
+    store.updateKindleSend(sendId, { status: 'failed', error: message })
     store.recordAudit(user?.id ?? null, 'kindle.failed', `“${media.title}” → ${recipient.email}: ${message}`)
     console.warn(`[discovarr] book email failed: “${media.title}” → ${recipient.email}: ${message}`)
     store.createNotification({
@@ -308,20 +438,32 @@ async function deliverBook({ media, user, recipient }) {
   }
 }
 
+function resolveSendRecipient(email, trusted = false) {
+  const list = storedRecipients()
+  const wanted = String(email ?? '').trim().toLowerCase()
+  if (wanted) {
+    const found = list.find((recipient) => recipient.email === wanted)
+    if (found) return found
+    if (trusted && EMAIL_PATTERN.test(wanted)) return { email: wanted, label: '', isDefault: false }
+    throw new HttpError(400, 'Choose an email address from the list in Settings → Books')
+  }
+  const fallback = list.find((recipient) => recipient.isDefault) ?? list[0] ?? null
+  if (!fallback) throw new HttpError(400, 'Add a Kindle email address in Settings → Books first')
+  return fallback
+}
+
 /**
  * Starts one Send to Kindle send. The pending state is written straight away
  * and the SMTP transfer runs in the background, then logs and notifies either
  * the sent or the failed result.
  */
-export function queueBookEmail(mediaId, user) {
+export function queueBookEmail(mediaId, user, options = {}) {
+  const opts = typeof options === 'string' ? { email: options } : options ?? {}
   if (!bookEmailEnabled()) {
     throw new HttpError(400, 'Turn on book emails in Settings → Books first')
   }
 
-  const recipient = defaultBookRecipient()
-  if (!recipient) {
-    throw new HttpError(400, 'Add a Kindle email address in Settings → Books first')
-  }
+  const recipient = resolveSendRecipient(opts.email, opts.trusted === true)
   if (smtpMissing()) {
     throw new HttpError(400, 'Save a mail server host and sender address in Settings → Books first')
   }
@@ -341,6 +483,12 @@ export function queueBookEmail(mediaId, user) {
   }
   inFlight.add(key)
 
+  const send = store.createKindleSend({
+    userId: user.id,
+    mediaId: media.id,
+    title: media.title,
+    recipient: recipient.email,
+  })
   store.recordAudit(user.id, 'kindle.pending', `“${media.title}” → ${recipient.email}`)
   console.log(`[discovarr] book email pending: “${media.title}” → ${recipient.email}`)
   store.createNotification({
@@ -352,15 +500,86 @@ export function queueBookEmail(mediaId, user) {
   })
 
   Promise.resolve()
-    .then(() => deliverBook({ media, user, recipient }))
+    .then(() => deliverBook({ sendId: send.id, media, user, recipient }))
     .catch((error) => {
       // deliverBook handles its own failures; this only catches a surprise so
       // the background promise can never crash the process.
+      store.updateKindleSend(send.id, { status: 'failed', error: error?.message || 'Unknown error' })
       console.warn(`[discovarr] book email task error: ${error?.message || error}`)
     })
     .finally(() => inFlight.delete(key))
 
-  return { ok: true, pending: true, title: media.title, recipient: recipient.email }
+  return { ok: true, pending: true, sendId: send.id, title: media.title, recipient: recipient.email }
+}
+
+/** Retries a failed send from Send history, keeping its book and address. */
+export function retryBookEmail(sendId, actor) {
+  const send = store.getKindleSend(Number(sendId))
+  if (!send) throw new HttpError(404, 'Send not found')
+  if (send.status !== 'failed') throw new HttpError(400, 'Only failed sends can be retried')
+  if (!send.mediaId) throw new HttpError(400, 'That send has no book to retry')
+
+  const result = queueBookEmail(send.mediaId, actor, { email: send.recipient, trusted: true })
+  store.recordAudit(actor?.id ?? null, 'kindle.retry', `“${send.title}” → ${send.recipient} (send ${send.id})`)
+  return result
+}
+
+/**
+ * Sends a requested ebook to the default address as soon as the library sync
+ * marks it available. Failures become a notification and a log line, never a
+ * failed sync.
+ */
+export function autoSendBookToKindle(mediaId, userId) {
+  if (store.getSetting('books.email.auto') !== 'true') return false
+  if (!bookEmailEnabled() || !sendingReady()) return false
+
+  const user = store.findUserById(userId)
+  const media = store.getMedia(Number(mediaId))
+  if (!user || !media || media.mediaType !== MediaType.BOOK) return false
+
+  try {
+    const result = queueBookEmail(media.id, user)
+    store.recordAudit(userId, 'kindle.auto', `“${media.title}” → ${result.recipient}`)
+    return true
+  } catch (error) {
+    const message = error?.message || 'Unknown error'
+    store.recordAudit(userId, 'kindle.auto_failed', `“${media.title}”: ${message}`)
+    console.warn(`[discovarr] automatic book email skipped: “${media.title}”: ${message}`)
+    store.createNotification({
+      userId,
+      kind: 'kindle-failed',
+      title: `Could not send “${media.title}” to Kindle automatically`,
+      body: message,
+      href: `/media/${media.id}`,
+    })
+    return false
+  }
+}
+
+/** The latest send state for a book, so the button and poll can show it. */
+export function kindleSendState(mediaId) {
+  const send = store.latestKindleSendForMedia(Number(mediaId))
+  if (!send) {
+    return {
+      state: 'idle',
+      label: 'Send to Kindle',
+      recipient: defaultBookRecipient()?.email ?? '',
+      error: '',
+      filename: '',
+      sendId: null,
+      updatedAt: null,
+    }
+  }
+  const labels = { pending: 'Sending…', sent: 'Sent', failed: 'Failed' }
+  return {
+    state: send.status,
+    label: labels[send.status] ?? 'Send to Kindle',
+    recipient: send.recipient,
+    error: send.error,
+    filename: send.filename,
+    sendId: send.id,
+    updatedAt: send.updatedAt,
+  }
 }
 
 /** Sends a small test message with the saved mail settings, for Settings → Books. */

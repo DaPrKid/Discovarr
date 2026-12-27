@@ -12,7 +12,7 @@ import {
 import { stylesVersion } from './assets.js'
 import { bookCatalogConfigured } from './bookcatalog.js'
 import { countUnreadNotifications, listNotifications } from './db.js'
-import { defaultBookRecipient, kindleButtonReady } from './kindle.js'
+import { defaultBookRecipient, kindleButtonReady, kindleSendState, listBookRecipients } from './kindle.js'
 import { serviceSummary } from './services.js'
 import { imageUrl } from './tmdb.js'
 
@@ -210,6 +210,10 @@ function navigation({ user, active, appName, canManageSettings }) {
         )
         .join('')}
     </nav>
+    <form class="search topbar-search" method="get" action="/" data-suggest="/search/suggest">
+      <input type="search" name="q" placeholder="Search films, series, books" aria-label="Search films, series and books" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+      <button class="btn btn-ghost btn-sm" type="submit">Search</button>
+    </form>
     <div class="account">
       <div class="notif">
         <a class="bell" href="/notifications" data-notif-toggle aria-expanded="false" aria-controls="notif-pop" aria-label="Notifications${unread ? `, ${unread} unread` : ''}" title="Notifications">
@@ -1514,9 +1518,11 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
       // pressing the button still runs the plain GET form, so nothing depends
       // on this script or on the suggestion endpoint being reachable.
       ;(function () {
-        var form = document.querySelector('form.search[data-suggest]')
-        if (!form) return
+        var forms = document.querySelectorAll('form.search[data-suggest]')
+        if (!forms.length) return
+        Array.prototype.forEach.call(forms, function (form) {
         var input = form.querySelector('input[type=search]')
+        if (!input) return
         var panel = document.createElement('div')
         panel.className = 'search-suggest'
         panel.setAttribute('role', 'listbox')
@@ -1606,6 +1612,7 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
         document.addEventListener('click', function (event) {
           if (!form.contains(event.target)) close()
         })
+        })
       })()
 
       // A search box starts its search after a short pause in typing, so a
@@ -1665,6 +1672,151 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
             if (input.value.trim().length >= 2) paint('Searching…', false)
           })
         })
+      })()
+
+      // The Send to Kindle button follows the latest send: Sending…, then
+      // Sent or Failed, without a reload. Only a page with a pending send polls.
+      ;(function () {
+        var forms = document.querySelectorAll('form[data-kindle-send]')
+        if (!forms.length) return
+
+        function paint(form, data) {
+          var button = form.querySelector('button[type=submit]')
+          if (!button) return
+          var state = data.state || 'idle'
+          form.dataset.sendState = state
+          button.classList.remove('is-pending', 'is-sent', 'is-failed')
+          if (state !== 'idle') button.classList.add('is-' + state)
+          button.textContent = data.label || 'Send to Kindle'
+          button.disabled = state === 'pending'
+          if (state === 'pending') button.title = 'Sending to ' + data.recipient + '…'
+          else if (state === 'sent') button.title = 'Sent to ' + data.recipient + '. Press to send again.'
+          else if (state === 'failed') button.title = data.error ? 'Failed: ' + data.error : 'Send failed. Press to try again.'
+          else if (data.recipient) button.title = 'Send to ' + data.recipient
+        }
+
+        function poll() {
+          var pending = false
+          var requests = Array.prototype.map.call(forms, function (form) {
+            var url = '/api/v1/kindle/status?mediaId=' + encodeURIComponent(form.dataset.mediaId || '')
+            return fetch(url, { headers: { accept: 'application/json' }, credentials: 'same-origin' })
+              .then(function (response) { return response.ok ? response.json() : null })
+              .then(function (data) {
+                if (!data) return
+                paint(form, data)
+                if (data.state === 'pending') pending = true
+              })
+              .catch(function () {})
+          })
+          Promise.all(requests).then(function () {
+            if (pending) setTimeout(poll, 1500)
+          })
+        }
+
+        var anyPending = Array.prototype.some.call(forms, function (form) {
+          return form.dataset.sendState === 'pending'
+        })
+        if (anyPending) setTimeout(poll, 500)
+      })()
+
+      // The header search carries the current query on a results page.
+      ;(function () {
+        if (window.location.pathname !== '/') return
+        var input = document.querySelector('.topbar-search input[name=q]')
+        if (!input || input.value) return
+        var value = new URLSearchParams(window.location.search).get('q')
+        if (value) input.value = value
+      })()
+
+      // A camera scan fills the Books search box with the ISBN barcode.
+      // Browsers without BarcodeDetector (iOS Safari) keep the manual box.
+      ;(function () {
+        var button = document.querySelector('[data-barcode-scan]')
+        var dialog = document.querySelector('[data-barcode-dialog]')
+        if (!button || !dialog) return
+        if (!('BarcodeDetector' in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return
+        button.hidden = false
+        var form = button.closest('form')
+        var input = form ? form.querySelector('input[name=q]') : null
+        var video = dialog.querySelector('[data-barcode-video]')
+        var status = dialog.querySelector('[data-barcode-status]')
+        var closeButton = dialog.querySelector('[data-barcode-close]')
+        var stream = null
+        var timer = null
+        var scanning = false
+        var detector = null
+        try {
+          detector = new window.BarcodeDetector({ formats: ['ean_13'] })
+        } catch (error) {
+          try { detector = new window.BarcodeDetector() } catch (second) { detector = null }
+        }
+        function stop() {
+          scanning = false
+          clearTimeout(timer)
+          if (stream) {
+            stream.getTracks().forEach(function (track) { track.stop() })
+            stream = null
+          }
+          try { video.pause() } catch (error) {}
+          video.srcObject = null
+          if (dialog.open) dialog.close()
+        }
+        function found(raw) {
+          var digits = String(raw || '').replace(/[^0-9]/g, '')
+          if (digits.length !== 13 && digits.length !== 10) return false
+          stop()
+          if (input) {
+            input.value = digits
+            if (form.requestSubmit) form.requestSubmit()
+            else form.submit()
+          }
+          return true
+        }
+        function scan() {
+          if (!scanning || !detector) return
+          detector.detect(video).then(function (codes) {
+            if (!scanning) return
+            var raw = codes && codes.length ? codes[0].rawValue : ''
+            if (raw && found(raw)) return
+            timer = setTimeout(scan, 250)
+          }).catch(function () {
+            if (scanning) timer = setTimeout(scan, 400)
+          })
+        }
+        function open() {
+          if (typeof dialog.showModal === 'function') dialog.showModal()
+          else dialog.setAttribute('open', '')
+          if (status) status.textContent = "Hold the book's barcode in the frame."
+          if (!detector) {
+            if (status) status.textContent = 'This browser cannot scan barcodes. Type the ISBN instead.'
+            return
+          }
+          navigator.mediaDevices
+            .getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
+            .then(function (media) {
+              stream = media
+              video.srcObject = media
+              var playing = video.play()
+              if (playing && playing.catch) playing.catch(function () {})
+              scanning = true
+              scan()
+            })
+            .catch(function (error) {
+              if (status) {
+                status.textContent =
+                  error && error.name === 'NotAllowedError'
+                    ? 'Camera permission was blocked. Type the ISBN instead.'
+                    : 'Could not start the camera. Type the ISBN instead.'
+              }
+            })
+        }
+        button.addEventListener('click', open)
+        if (closeButton) closeButton.addEventListener('click', stop)
+        dialog.addEventListener('cancel', function (event) {
+          event.preventDefault()
+          stop()
+        })
+        dialog.addEventListener('close', stop)
       })()
 
       // The filter panel applies as soon as a toggle or menu changes; the
@@ -1970,12 +2122,37 @@ export function poster(media, extraClass = '') {
 export function kindleSendButton(media, returnTo = '/') {
   if (!media?.id || !kindleButtonReady()) return ''
 
-  const recipient = defaultBookRecipient()
-  const hint = recipient ? `Send to ${recipient.email}` : 'Set a default email in Settings → Books'
+  const recipients = listBookRecipients()
+  const recipient = defaultBookRecipient() ?? recipients[0] ?? null
+  const state = kindleSendState(media.id)
   const title = media.title ?? 'book'
-  return `<form method="post" action="/media/${escapeHtml(String(media.id))}/send-kindle" class="kindle-send">
+  let hint
+  if (state.state === 'pending') hint = `Sending to ${state.recipient}…`
+  else if (state.state === 'sent') hint = `Sent to ${state.recipient}. Press to send again.`
+  else if (state.state === 'failed') hint = state.error ? `Failed: ${state.error}` : 'Send failed. Press to try again.'
+  else hint = recipient ? `Send to ${recipient.email}` : 'Set a default email in Settings → Books'
+
+  const picker =
+    recipients.length > 1
+      ? `<select class="kindle-recipient" name="recipient" aria-label="Send ${escapeHtml(title)} to">${recipients
+          .map(
+            (entry) =>
+              `<option value="${escapeHtml(entry.email)}"${
+                entry.email === (recipient?.email ?? '') ? ' selected' : ''
+              }>${escapeHtml(entry.label ? `${entry.label} — ${entry.email}` : entry.email)}</option>`
+          )
+          .join('')}</select>`
+      : recipient
+        ? `<input type="hidden" name="recipient" value="${escapeHtml(recipient.email)}" />`
+        : ''
+  const stateClass = state.state === 'idle' ? '' : ` is-${state.state}`
+  const disabled = state.state === 'pending' ? ' disabled' : ''
+  return `<form method="post" action="/media/${escapeHtml(String(media.id))}/send-kindle" class="kindle-send" data-kindle-send data-media-id="${escapeHtml(
+    String(media.id)
+  )}" data-send-state="${escapeHtml(state.state)}">
       <input type="hidden" name="returnTo" value="${escapeHtml(returnTo)}" />
-      <button class="btn btn-sm btn-kindle" type="submit" title="${escapeHtml(hint)}" aria-label="Send ${escapeHtml(title)} to Kindle">Send to Kindle</button>
+      ${picker}
+      <button class="btn btn-sm btn-kindle${stateClass}" type="submit" title="${escapeHtml(hint)}" aria-label="Send ${escapeHtml(title)} to Kindle"${disabled}>${escapeHtml(state.label)}</button>
     </form>`
 }
 

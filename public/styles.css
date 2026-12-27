@@ -5760,3 +5760,111 @@ dialog { overscroll-behavior: contain; }
 
   .tabbar .tab { font-size: 0.78rem; }
 }
+
+/* --- One search box, Kindle picker and barcode scan ---------------------- */
+
+.topbar-search {
+  flex: 0 1 240px;
+  min-width: 0;
+  gap: 6px;
+}
+
+.topbar-search input[type='search'] {
+  min-width: 0;
+  width: 100%;
+  height: 38px;
+  padding: 0 14px;
+  font-size: 0.85rem;
+}
+
+.topbar-search .btn {
+  height: 38px;
+  padding: 0 14px;
+  font-size: 0.8rem;
+}
+
+.topbar-search .search-suggest {
+  min-width: 320px;
+}
+
+@media (min-width: 1121px) {
+  .page-head.discover-head .search { display: none; }
+}
+
+@media (max-width: 1120px) {
+  .topbar-search { display: none; }
+}
+
+.kindle-send {
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.kindle-recipient {
+  width: auto;
+  max-width: 190px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+}
+
+.btn-kindle.is-pending { opacity: 0.75; }
+
+.btn-kindle.is-sent {
+  background: linear-gradient(135deg, #2fbf7a, #1d8f5c);
+}
+
+.btn-kindle.is-failed {
+  background: linear-gradient(135deg, #e05b6b, #b53a4a);
+}
+
+.barcode-scan-btn[hidden] { display: none; }
+
+.scan-dialog {
+  width: min(440px, calc(100vw - 28px));
+  padding: 0;
+  border: 1px solid var(--redesign-border);
+  border-radius: 22px;
+  background: #0b0e16;
+  color: var(--text);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
+}
+
+.scan-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.scan-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+
+.scan-video {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 14px;
+  background: #000;
+}
+
+.scan-frame .btn { align-self: flex-start; }
+
+/* Keep the Users settings cards inside the page width on iOS WebKit. */
+.user-row,
+.user-row > *,
+.permissions,
+.permissions .checkbox,
+.quota,
+.quota label,
+.row-grid,
+.row-grid > label { min-width: 0; }
+
+.quota { grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); }
+.quota input { min-width: 0; width: 100%; }
+.permissions .checkbox { max-width: 100%; }
+.permissions .checkbox span { overflow-wrap: anywhere; }

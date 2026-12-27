@@ -1,5 +1,6 @@
 import { MediaRequestStatus, MediaStatus, MediaType } from './constants.js'
 import * as store from './db.js'
+import { autoSendBookToKindle } from './kindle.js'
 import { pushLater } from './push.js'
 import { fetchLibrary, fetchShelfarrLibrary, hashId, matchKey, serviceSummary, titleMatchKey } from './services.js'
 
@@ -154,6 +155,9 @@ function completeRequests(media, item, wasAvailable) {
         body: 'The library sync found it on disk.',
         href: `/media/${media.id}`,
       })
+      // A requested ebook goes to the requester's default Kindle address when
+      // the auto-send option is on. Audiobooks stay on the shelf.
+      if (media.mediaType === MediaType.BOOK) autoSendBookToKindle(media.id, request.userId)
       completed += 1
     }
   }

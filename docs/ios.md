@@ -42,6 +42,20 @@ home-screen app for each failure.
 - Open a dialog with fields (Settings users or books). The keyboard does not
   hide its buttons, and the page behind does not scroll.
 
+## Search, books and Kindle
+
+- On the Books page, the search box still works and the **Scan barcode**
+  button is hidden in Safari (no barcode reader there). On a phone browser with
+  a barcode reader, the button opens the rear camera and closes it after a
+  scan.
+- Type in the Discover search box. Suggestions show book matches as well as
+  films and series, and a book title opens its book page.
+- On Settings → Users, the page does not scroll sideways. The quota fields fit
+  inside each user card.
+- On Settings → Books with more than one address, the address picker beside
+  **Send to Kindle** fits the card. The button reads **Sending…**, then
+  **Sent** or **Failed**.
+
 ## Overlays and Back
 
 - On Cinema, open the Menu sheet. Press the back arrow on the page (or

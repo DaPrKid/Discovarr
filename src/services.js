@@ -774,6 +774,53 @@ export async function findShelfarrBook(media) {
 }
 
 /**
+ * The Readarr book row for a Discovarr book, with the files Readarr holds for
+ * it. The book id is tried first, then the title and author, so a catalogue row
+ * linked to a Readarr book and a plain Readarr row both find their file.
+ */
+export async function findReadarrBook(media) {
+  const { enabled, configured } = serviceSummary('readarr')
+  if (!enabled || !configured) return null
+
+  const books = await arrRequest('readarr', '/book')
+  if (!Array.isArray(books)) return null
+
+  const id = Number(media?.externalId)
+  let book = Number.isInteger(id) && id > 0 ? books.find((entry) => Number(entry.id) === id) ?? null : null
+  if (!book) {
+    const wanted = matchKey(media?.title)
+    const wantedBase = titleMatchKey(bareTitle(media?.title))
+    const titleMatches = (title) => {
+      const key = matchKey(title)
+      return key === wanted || titleMatchKey(title) === wantedBase || titleMatchKey(bareTitle(title)) === wantedBase
+    }
+    const matches = books.filter((entry) => titleMatches(entry?.title))
+    if (!matches.length) return null
+    const author = matchKey(String(media?.author ?? '').split(',')[0])
+    book =
+      (author
+        ? matches.find((entry) => matchKey(entry.authorTitle ?? entry.author?.authorName) === author)
+        : null) ??
+      matches[0]
+  }
+
+  let files = Array.isArray(book.bookFiles) ? book.bookFiles : Array.isArray(book.files) ? book.files : []
+  // Some Readarr builds leave the file list out of the collection response.
+  if (!files.length && book.id) {
+    try {
+      const detail = await arrRequest('readarr', `/book/${book.id}`)
+      if (detail && typeof detail === 'object') {
+        book = detail
+        files = Array.isArray(detail.bookFiles) ? detail.bookFiles : Array.isArray(detail.files) ? detail.files : []
+      }
+    } catch {
+      // The list row stays usable; the send reports that no file was found.
+    }
+  }
+  return { book, files }
+}
+
+/**
  * Downloads one ebook file from Shelfarr's API with the saved token. The file
  * is capped at 50 MB, which is the size Kindle's mail gateway accepts.
  */

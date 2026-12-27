@@ -820,6 +820,12 @@ export function updateSettings(input, actor) {
     if (input.booksEmail.enabled !== undefined) {
       entries['books.email.enabled'] = input.booksEmail.enabled ? 'true' : 'false'
     }
+    if (input.booksEmail.auto !== undefined) {
+      entries['books.email.auto'] = input.booksEmail.auto ? 'true' : 'false'
+    }
+    if (input.booksEmail.folder !== undefined) {
+      entries['books.email.folder'] = String(input.booksEmail.folder ?? '').trim()
+    }
   }
   if (input.syncIntervalMinutes !== undefined) {
     entries['sync.intervalMinutes'] = String(Math.max(0, Number(input.syncIntervalMinutes ?? 30) || 0))

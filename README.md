@@ -12,6 +12,38 @@ It is a self-contained implementation inspired by the domain model of
 `season` entities, the same numeric lifecycle statuses, and a similar
 `/api/v1/...` API surface. No Seerr code is vendored.
 
+## New in version 2.3
+
+- **Pick the Kindle address and see the result** — when Settings → Books has
+  more than one email address, a picker sits beside **Send to Kindle** on every
+  book card and page. The button shows **Sending…**, then **Sent** or **Failed**
+  without a reload, and the failure reason is in its tooltip.
+- **Send to Kindle from Readarr or a local book folder** — Readarr users now
+  get the button too. Discovarr reads the file Readarr reports, directly or
+  through a **Book folder** that maps the path into the container. When Shelfarr
+  and Readarr are both connected, Readarr is the fallback if Shelfarr has no
+  file. Audiobooks stay on the shelf.
+- **Send history and Retry** — Settings → Books lists the last 50 sends with
+  book, address, file, size, status and time. A failed send has a **Retry**
+  button that sends it again to the same address.
+- **Auto-send when a requested book arrives** — a switch in Settings → Books
+  sends a book this user requested to the default Kindle address as soon as the
+  library sync finds the ebook file. Each send logs and notifies the user.
+- **One search for films, series and books** — the top bar has one search box
+  on desktop, with suggestions that put book matches beside film and series
+  matches. Discover search results now include books, and an ISBN or ASIN finds
+  the named book. The mobile Discover search uses the same results. The top bar
+  box stays out of the way below 1120px, where the page search is already there.
+- **Scan an ISBN barcode** — the Books search has a **Scan barcode** button on
+  browsers with `BarcodeDetector` and a camera (Chrome on Android, for example).
+  It opens the rear camera, reads an EAN-13 ISBN barcode and starts the search.
+  Browsers without a barcode reader, including iOS Safari, hide the button and
+  keep manual entry.
+- **iPhone fix from WebKit** — the Users settings cards no longer scroll
+  sideways on an iPhone in the WebKit check.
+- **Unraid template refresh** — the Community Apps template lists the new
+  features and search terms for 2.3.
+
 ## New in version 2.2
 
 - **Send to Kindle** — an available ebook shows a **Send to Kindle** button on
@@ -133,7 +165,7 @@ is **public**, like this repository, so `docker pull` needs no login — which i
 also what lets an Unraid Community Apps install pull it with no credentials.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.2.0
+docker pull ghcr.io/daprkid/discovarr:2.3.0
 ```
 
 Tags are the bare version (`0.3.0`), `latest` for `main` pushes, manual runs on
@@ -165,12 +197,12 @@ verbatim with the version swapped, which is why the port, PUID/PGID and volume
 appear here as on the first install.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.2.0
+docker pull ghcr.io/daprkid/discovarr:2.3.0
 docker stop discovarr && docker rm discovarr
 docker run -d --name discovarr --restart unless-stopped \
   -p 5057:5057 -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  ghcr.io/daprkid/discovarr:2.2.0
+  ghcr.io/daprkid/discovarr:2.3.0
 ```
 
 Nothing in `/data` is touched between versions; if a release ever needs a
@@ -183,7 +215,9 @@ and the book sync: a 1.2.x database moves to schema 9 on first start, and
 existing films, series, requests and settings stay in place. Existing non-admin
 accounts need the new **Request books** permission ticked by an administrator
 before they can request a book. **2.1.0** changes only the interface: the schema
-stays at 9, so no data moves. **2.2.0** keeps the schema at 9 as well.
+stays at 9, so no data moves. **2.2.0** keeps the schema at 9 as well. **2.3.0**
+moves the schema to 10 to add the Kindle send history table; existing data stays
+in place and no setting is lost.
 
 ### First run
 
@@ -574,7 +608,10 @@ the same way. The sync runs on the interval in Settings → Tasks.
 
 An available ebook gets a **Send to Kindle** button on its card and on its page,
 beside the **Available** badge. The button shows while book email is on and
-Shelfarr is connected, because Shelfarr holds the ebook file.
+Readarr or Shelfarr is connected. With more than one email address, a picker
+beside the button chooses where the book goes; the default address is selected
+first. The button reads **Sending…**, then **Sent** or **Failed**, and the
+failure reason is in its tooltip.
 
 Set it up in **Settings → Books**:
 
@@ -582,15 +619,25 @@ Set it up in **Settings → Books**:
 2. Fill in the mail server (SMTP) fields. They are the same mail settings as
    Settings → Notifications. Press **Send a test message** to check them.
 3. Add one or more Kindle email addresses under **Email addresses**, with an
-   optional label. Mark one as the default; **Send to Kindle** uses it.
-4. In your Amazon account, add the From address to the Approved Personal
+   optional label. Mark one as the default; **Send to Kindle** uses it first and
+   automatic sends always use it.
+4. For Readarr, if Discovarr's container sees Readarr's book library under a
+   different path, enter the **Book folder** Discovarr can read. Discovarr maps
+   Readarr's reported path and file name into that folder.
+5. Turn on **Send a requested book to Kindle when it becomes available** to
+   email a requested ebook to the requester's default address as soon as the
+   library sync finds the file. Each automatic send logs and notifies.
+6. In your Amazon account, add the From address to the Approved Personal
    Document E-mail List, and use the `@kindle.com` address as a recipient.
 
-A send picks the EPUB file from Shelfarr when it has one, then PDF, DOCX, TXT,
-RTF or HTML, and emails it as an attachment. A file over 50 MB, which is
-Kindle's mail limit, is refused with a message. Each send writes a pending,
-sent or failed line to the audit log and to your notifications, and a failed
-send tells you why.
+A send picks the EPUB file when the source has one, then PDF, DOCX, TXT, RTF or
+HTML, and emails it as an attachment. Shelfarr downloads are fetched through
+its API; Readarr files are read from the path Readarr reports or from the Book
+folder. A file over 50 MB, which is Kindle's mail limit, is refused with a
+message. Each send writes a pending, sent or failed line to the audit log and
+to your notifications, and appears in **Send history** in Settings → Books with
+book, address, file, size, status and time. A failed send has a **Retry**
+button that sends it again to the same address.
 
 ### Book editions, ISBN and ASIN
 
@@ -608,6 +655,16 @@ Books answers ASIN and audiobook lookups, and Open Library answers a lookup
 neither knows. Open Library needs no API key and finds Kindle ASINs through
 their Amazon edition ids. Only the matched book is shown. A number with a
 broken checksum is searched as plain text, like any other word.
+
+On a phone browser that supports `BarcodeDetector` and a camera, **Scan
+barcode** beside the Books search opens the rear camera. Point it at the EAN-13
+ISBN barcode on a book's back cover and the search starts with that number.
+Browsers without a barcode reader, including iOS Safari, hide the button and
+keep the search box for manual entry.
+
+The top bar search box on desktop (and the Discover search box on a phone)
+searches films, series, books and audiobooks together. Its suggestions list
+book matches first, and an ISBN or ASIN query finds the named book.
 
 ### Plex
 
@@ -654,7 +711,7 @@ without manual `chown`:
 docker run -d --name discovarr -p 5060:5057 \
   -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  --restart unless-stopped ghcr.io/daprkid/discovarr:2.2.0
+  --restart unless-stopped ghcr.io/daprkid/discovarr:2.3.0
 ```
 
 If you prefer to run the process without root at all, start the container with
@@ -744,7 +801,7 @@ discovarr/
     ├── services.js       # Radarr/Sonarr/Readarr/Shelfarr client
     ├── bookcatalog.js    # Google Books, Apple Books and Open Library catalogue
     ├── bookident.js      # ISBN-10, ISBN-13 and ASIN parsing
-    ├── kindle.js         # Send to Kindle emails, addresses and logs
+    ├── kindle.js         # Send to Kindle emails, addresses, auto-send, history and status
     ├── plex.js           # Plex library check and deep links
     ├── watch.js          # service play links for the titles a household owns
     ├── tmdb.js           # metadata client
@@ -787,7 +844,10 @@ badge, the play deep link and the browse sidebar. A stand-in JustWatch covers th
 streaming play buttons: a link per ticked service, rentals left out, and a link
 that is not a web address never rendered. The book and Kindle tests cover
 edition grouping, ISBN and ASIN search, the Books settings tab, the Send to
-Kindle button and the attached email with its pending, sent and failed logs.
+Kindle button, the address picker, the attached email with its pending, sent
+and failed states, Send history with Retry, auto-send when a requested book
+arrives, Readarr files through a local Book folder, the one search box with
+books in its suggestions, and the barcode scanner markup.
 
 ## Limitations
 
