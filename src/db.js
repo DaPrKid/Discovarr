@@ -220,7 +220,7 @@ db.exec(`
  * (which reads as version 0) and is written to be safe to re-run, because those
  * installs already hold most of these columns.
  */
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 11
 
 const MIGRATIONS = [
   [
@@ -344,6 +344,15 @@ const MIGRATIONS = [
       `)
     },
   ],
+  [
+    11,
+    'account Kindle email',
+    () => {
+      // Each account keeps one Kindle address for Send to Kindle. The admin
+      // sees every account's address and can pick between them.
+      ensureColumn('users', 'kindle_email', "TEXT NOT NULL DEFAULT ''")
+    },
+  ],
 ]
 
 export function schemaVersion() {
@@ -410,6 +419,7 @@ function mapUser(row) {
     quotaTv: row.quota_tv ?? 0,
     notifyEmail: row.notify_email === 1,
     notifyEvents: row.notify_events ?? 7,
+    kindleEmail: row.kindle_email ?? '',
     plexId: row.plex_id ?? null,
     theme: row.theme ?? null,
     createdAt: row.created_at,
@@ -487,6 +497,12 @@ export function updateUserNotifications(id, { notifyEmail = false, notifyEvents 
     Number(notifyEvents) || 0,
     Number(id)
   )
+  return findUserById(id)
+}
+
+/** The one Kindle address saved on an account; '' removes it. */
+export function updateUserKindleEmail(id, email) {
+  db.prepare('UPDATE users SET kindle_email = ? WHERE id = ?').run(String(email ?? '').trim().toLowerCase(), Number(id))
   return findUserById(id)
 }
 
@@ -1497,10 +1513,14 @@ export function listKindleSends(limit = 50) {
     .map(mapKindleSend)
 }
 
-export function latestKindleSendForMedia(mediaId) {
-  return mapKindleSend(
-    db.prepare('SELECT * FROM kindle_sends WHERE media_id = ? ORDER BY id DESC LIMIT 1').get(Number(mediaId))
-  )
+export function latestKindleSendForMedia(mediaId, recipient = '') {
+  const email = String(recipient ?? '').trim().toLowerCase()
+  const row = email
+    ? db
+        .prepare('SELECT * FROM kindle_sends WHERE media_id = ? AND recipient = ? ORDER BY id DESC LIMIT 1')
+        .get(Number(mediaId), email)
+    : db.prepare('SELECT * FROM kindle_sends WHERE media_id = ? ORDER BY id DESC LIMIT 1').get(Number(mediaId))
+  return mapKindleSend(row)
 }
 
 /** Sends left pending by a restart cannot finish, so they become failed and can be retried. */

@@ -12,6 +12,17 @@ It is a self-contained implementation inspired by the domain model of
 `season` entities, the same numeric lifecycle statuses, and a similar
 `/api/v1/...` API surface. No Seerr code is vendored.
 
+## New in version 2.4
+
+- **One Kindle email per account** — the Account page has a **Kindle email**
+  panel. Each account saves one address, replaces it by saving again, and can
+  remove it. Ordinary accounts send only to their own address, and automatic
+  sends go to the requester's own address.
+- **The admin sees and switches between all Kindle emails** — Settings → Books
+  lists every account's Kindle email under **Account emails**. The admin can
+  pick any account email or shared address beside **Send to Kindle** on every
+  book card and page. Shared addresses keep their settings controls.
+
 ## New in version 2.3
 
 - **Book covers from Readarr and Shelfarr** — books synced from either library
@@ -170,7 +181,7 @@ is **public**, like this repository, so `docker pull` needs no login — which i
 also what lets an Unraid Community Apps install pull it with no credentials.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.3.1
+docker pull ghcr.io/daprkid/discovarr:2.4.0
 ```
 
 Tags are the bare version (`0.3.0`), `latest` for `main` pushes, manual runs on
@@ -202,12 +213,12 @@ verbatim with the version swapped, which is why the port, PUID/PGID and volume
 appear here as on the first install.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.3.1
+docker pull ghcr.io/daprkid/discovarr:2.4.0
 docker stop discovarr && docker rm discovarr
 docker run -d --name discovarr --restart unless-stopped \
   -p 5057:5057 -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  ghcr.io/daprkid/discovarr:2.3.1
+  ghcr.io/daprkid/discovarr:2.4.0
 ```
 
 Nothing in `/data` is touched between versions; if a release ever needs a
@@ -223,7 +234,8 @@ before they can request a book. **2.1.0** changes only the interface: the schema
 stays at 9, so no data moves. **2.2.0** keeps the schema at 9 as well. **2.3.0**
 moves the schema to 10 to add the Kindle send history table; existing data stays
 in place and no setting is lost. **2.3.1** keeps the schema at 10 and only fixes
-book covers.
+book covers. **2.4.0** moves the schema to 11 to add one Kindle email column on
+each account; existing data and shared addresses stay in place.
 
 ### First run
 
@@ -614,26 +626,32 @@ the same way. The sync runs on the interval in Settings → Tasks.
 
 An available ebook gets a **Send to Kindle** button on its card and on its page,
 beside the **Available** badge. The button shows while book email is on and
-Readarr or Shelfarr is connected. With more than one email address, a picker
-beside the button chooses where the book goes; the default address is selected
-first. The button reads **Sending…**, then **Sent** or **Failed**, and the
-failure reason is in its tooltip.
+Readarr or Shelfarr is connected. Each account saves one Kindle email on its
+**Account** page. An ordinary account sends only to that address. The admin
+sees every account email under **Settings → Books → Account emails**, and a
+picker beside **Send to Kindle** switches between every account email and the
+shared addresses. The button reads **Sending…**, then **Sent** or **Failed**,
+and the failure reason is in its tooltip.
 
 Set it up in **Settings → Books**:
 
 1. Turn on **Allow books to be sent by email** and press **Save**.
 2. Fill in the mail server (SMTP) fields. They are the same mail settings as
    Settings → Notifications. Press **Send a test message** to check them.
-3. Add one or more Kindle email addresses under **Email addresses**, with an
-   optional label. Mark one as the default; **Send to Kindle** uses it first and
-   automatic sends always use it.
-4. For Readarr, if Discovarr's container sees Readarr's book library under a
+3. Each account adds its one Kindle email on the **Account** page, with a
+   **Save Kindle email** button and a **Remove email** button. Saving again
+   replaces the address.
+4. Optionally add shared Kindle addresses under **Settings → Books → Shared
+   addresses**, with an optional label. Mark one as the default; the admin can
+   pick it beside **Send to Kindle** and it is the admin fallback when the admin
+   has no account email.
+5. For Readarr, if Discovarr's container sees Readarr's book library under a
    different path, enter the **Book folder** Discovarr can read. Discovarr maps
    Readarr's reported path and file name into that folder.
-5. Turn on **Send a requested book to Kindle when it becomes available** to
-   email a requested ebook to the requester's default address as soon as the
+6. Turn on **Send a requested book to Kindle when it becomes available** to
+   email a requested ebook to the requester's own Kindle email as soon as the
    library sync finds the file. Each automatic send logs and notifies.
-6. In your Amazon account, add the From address to the Approved Personal
+7. In your Amazon account, add the From address to the Approved Personal
    Document E-mail List, and use the `@kindle.com` address as a recipient.
 
 A send picks the EPUB file when the source has one, then PDF, DOCX, TXT, RTF or
@@ -717,7 +735,7 @@ without manual `chown`:
 docker run -d --name discovarr -p 5060:5057 \
   -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  --restart unless-stopped ghcr.io/daprkid/discovarr:2.3.1
+  --restart unless-stopped ghcr.io/daprkid/discovarr:2.4.0
 ```
 
 If you prefer to run the process without root at all, start the container with

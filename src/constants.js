@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.3.1'
+export const APP_VERSION = '2.4.0'
 
 // Lifecycle values mirror the enums Seerr uses, so the API and database stay
 // familiar to anyone coming from that codebase.
@@ -141,12 +141,13 @@ export const SETTING_DEFAULTS = Object.freeze({
   'books.googleApiKey': '',
   // The app the single Books settings panel shows: 'readarr' or 'shelfarr'.
   'books.app': 'readarr',
-  // Sending an available ebook to a Kindle email address. Recipients are a
-  // JSON list of { email, label, isDefault }; one address is the default so
-  // the Send to Kindle button can send without asking which address to use.
+  // Sending an available ebook to a Kindle email address. Each account keeps
+  // one address on its user row; this shared list of { email, label, isDefault }
+  // is the extra admin list in Settings → Books. The admin sees the shared
+  // list and every account address, and can switch between them.
   'books.email.enabled': 'false',
   'books.email.recipients': '[]',
-  // Send a book to the default address as soon as the requesting user's book
+  // Send a book to the requester's own Kindle email as soon as the book
   // becomes available in the library sync.
   'books.email.auto': 'false',
   // Optional folder Discovarr can read. It maps Readarr's book paths when the

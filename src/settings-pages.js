@@ -1225,7 +1225,9 @@ export function settingsBody({
     ${backupPanel}
     ${diagnosticsPanel}`
 
-  const recipients = listBookRecipients()
+  const recipients = listBookRecipients(user)
+  const accountRecipients = recipients.filter((recipient) => recipient.source === 'account')
+  const sharedRecipients = recipients.filter((recipient) => recipient.source !== 'account')
   const shelfarr = serviceSummary('shelfarr')
   const readarr = serviceSummary('readarr')
   const shelfarrReady = shelfarr.enabled && shelfarr.configured
@@ -1252,8 +1254,27 @@ export function settingsBody({
         )
         .join('')
     : '<tr><td colspan="7" class="muted">No books sent yet.</td></tr>'
-  const recipientRows = recipients.length
-    ? recipients
+  const accountRows = accountRecipients.length
+    ? accountRecipients
+        .map(
+          (recipient) => `<article class="recipient-row">
+            <div class="recipient-main">
+              <strong>${escapeHtml(recipient.email)}</strong>
+              <span class="muted small">${escapeHtml(recipient.label ?? '')}</span>
+              <span class="badge badge-info">Account email</span>
+            </div>
+            <div class="request-actions">
+              <form method="post" action="/settings/test/booksmail">
+                <input type="hidden" name="testEmail" value="${escapeHtml(recipient.email)}" />
+                <button class="btn btn-sm btn-ghost" type="submit">Send test</button>
+              </form>
+            </div>
+          </article>`
+        )
+        .join('')
+    : '<p class="muted small">No account email addresses yet. Each account adds its own on the Account page.</p>'
+  const recipientRows = sharedRecipients.length
+    ? sharedRecipients
         .map(
           (recipient) => `<article class="recipient-row">
             <div class="recipient-main">
@@ -1296,7 +1317,7 @@ export function settingsBody({
           checked: settings['books.email.enabled'] === 'true',
           label: 'Allow books to be sent by email',
         })}
-        <p class="muted small">Every available ebook gets a <strong>Send to Kindle</strong> button beside its Available badge. Pick an address beside the button when you have more than one, or send to the default address chosen below. The button shows <strong>Sending…</strong>, then <strong>Sent</strong> or <strong>Failed</strong>.</p>
+        <p class="muted small">Every available ebook gets a <strong>Send to Kindle</strong> button beside its Available badge. Each account sends to its own Kindle email from its Account page. The admin can pick between every account email and the shared addresses beside the button. The button shows <strong>Sending…</strong>, then <strong>Sent</strong> or <strong>Failed</strong>.</p>
         ${
           sendingReady
             ? `<p class="muted small">${
@@ -1319,7 +1340,7 @@ export function settingsBody({
           checked: settings['books.email.auto'] === 'true',
           label: 'Send a requested book to Kindle when it becomes available',
         })}
-        <p class="muted small">When this is on, a book this account requested goes to the default address as soon as the library sync finds the ebook file, with no extra tap. Each automatic send logs and notifies the user.</p>
+        <p class="muted small">When this is on, a book an account requested goes to that account's own Kindle email as soon as the library sync finds the ebook file, with no extra tap. Each automatic send logs and notifies the user.</p>
         <p class="muted small">Kindle only accepts mail from an approved sender address. Add the From address below to your Amazon Approved Personal Document E-mail List, and use the @kindle.com address from your Amazon account as a recipient.</p>
       </fieldset>
       <fieldset class="panel">
@@ -1334,7 +1355,10 @@ export function settingsBody({
 
     <section class="panel">
       <h2 style="margin: 0">Email addresses</h2>
-      <p class="muted small">Add each Kindle or other email address you want to send books to. You can add as many as you need. The default address is picked first beside every <strong>Send to Kindle</strong> button and receives automatic sends.</p>
+      <p class="muted small">Each account adds one Kindle email on its Account page. The admin can see every account email here and switch between them beside every <strong>Send to Kindle</strong> button. A normal account can send only to its own address. Shared addresses below are extra addresses the admin can also pick.</p>
+      <h3>Account emails</h3>
+      <div class="recipient-list">${accountRows}</div>
+      <h3>Shared addresses</h3>
       <div class="recipient-list">${recipientRows}</div>
       <form method="post" action="/settings/books/recipients" class="stack recipient-add">
         <h3>Add an email address</h3>

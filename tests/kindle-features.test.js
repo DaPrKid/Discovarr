@@ -627,3 +627,103 @@ test('Readarr books send from the local Book folder and show in one search', asy
     'the header suggestions should include the book'
   )
 })
+
+test('each account saves one Kindle email and the admin can switch between all addresses', async () => {
+  const created = await postForm('/settings/users', {
+    username: 'reader',
+    email: 'reader@example.com',
+    password: 'readerpass',
+    role: 'user',
+  })
+  assert.equal(created.status, 303)
+
+  const login = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'reader', password: 'readerpass' }),
+  })
+  assert.equal(login.status, 200)
+  const readerCookie = String(login.headers.getSetCookie?.()[0] ?? login.headers.get('set-cookie')).split(';')[0]
+
+  const account = await (await get('/account', readerCookie)).text()
+  assert.match(account, /Kindle email/)
+  assert.match(account, /action="\/account\/kindle-email"/)
+
+  const invalid = await postForm('/account/kindle-email', { kindleEmail: 'not-an-email' }, readerCookie)
+  assert.equal(invalid.status, 303)
+  assert.match(decodeURIComponent(String(invalid.headers.get('location'))), /err=/)
+  assert.doesNotMatch(await (await get('/account', readerCookie)).text(), /value="not-an-email"/)
+
+  const saved = await postForm('/account/kindle-email', { kindleEmail: 'Reader@Kindle.com' }, readerCookie)
+  assert.equal(saved.status, 303)
+  assert.match(decodeURIComponent(String(saved.headers.get('location'))), /Kindle email saved/)
+  assert.match(await (await get('/account', readerCookie)).text(), /value="reader@kindle\.com"/)
+
+  // Saving again replaces the one address instead of adding a second one.
+  const replaced = await postForm('/account/kindle-email', { kindleEmail: 'reader2@kindle.com' }, readerCookie)
+  assert.equal(replaced.status, 303)
+  const readerAccount = await (await get('/account', readerCookie)).text()
+  assert.match(readerAccount, /value="reader2@kindle\.com"/)
+  assert.doesNotMatch(readerAccount, /reader@kindle\.com/)
+
+  const shelf = await (await get('/api/v1/media?type=book', readerCookie)).json()
+  const book = shelf.results.find((item) => item.title === 'Local Readarr Book')
+  assert.ok(book)
+
+  const readerBooks = await (await get('/books', readerCookie)).text()
+  assert.match(readerBooks, /name="recipient" value="reader2@kindle\.com"/)
+  assert.doesNotMatch(readerBooks, /<select class="kindle-recipient"/)
+  assert.doesNotMatch(readerBooks, /first@kindle\.com/)
+
+  // A normal account cannot send to an address that is not its own.
+  const beforeForged = smtp.messages.length
+  const forged = await postForm(
+    `/media/${book.id}/send-kindle`,
+    { returnTo: '/books', recipient: 'first@kindle.com' },
+    readerCookie
+  )
+  assert.equal(forged.status, 303)
+  assert.match(decodeURIComponent(String(forged.headers.get('location'))), /only send to your own Kindle email/)
+  assert.equal(smtp.messages.length, beforeForged)
+
+  // The admin sees the account email in Settings and all addresses in the picker.
+  const settingsPage = await (await get('/settings?tab=books')).text()
+  assert.match(settingsPage, /reader2@kindle\.com/)
+  assert.match(settingsPage, /Account email/)
+  assert.match(settingsPage, /reader/)
+  const adminBooks = await (await get('/books')).text()
+  assert.match(adminBooks, /<select class="kindle-recipient"/)
+  assert.match(adminBooks, /value="first@kindle\.com"/)
+  assert.match(adminBooks, /value="reader2@kindle\.com"/)
+
+  // The admin can switch to the account address and send there.
+  const beforeAdmin = smtp.messages.length
+  const adminSend = await postForm(`/media/${book.id}/send-kindle`, {
+    returnTo: '/books',
+    recipient: 'reader2@kindle.com',
+  })
+  assert.equal(adminSend.status, 303)
+  assert.match(decodeURIComponent(String(adminSend.headers.get('location'))), /Sending “Local Readarr Book” to reader2@kindle\.com/)
+  assert.ok(await waitFor(() => smtp.messages.length > beforeAdmin), 'admin send to the account email never arrived')
+  assert.match(smtp.messages[smtp.messages.length - 1], /To: <reader2@kindle\.com>/)
+
+  // A normal account sends only to its own address without picking one.
+  const beforeOwn = smtp.messages.length
+  const ownSend = await postForm(`/media/${book.id}/send-kindle`, { returnTo: '/books' }, readerCookie)
+  assert.equal(ownSend.status, 303)
+  assert.match(decodeURIComponent(String(ownSend.headers.get('location'))), /Sending “Local Readarr Book” to reader2@kindle\.com/)
+  assert.ok(await waitFor(() => smtp.messages.length > beforeOwn), 'the account send never arrived')
+  assert.match(smtp.messages[smtp.messages.length - 1], /To: <reader2@kindle\.com>/)
+
+  // Removing the address leaves the account with none.
+  const cleared = await postForm('/account/kindle-email', { clear: '1' }, readerCookie)
+  assert.equal(cleared.status, 303)
+  assert.match(decodeURIComponent(String(cleared.headers.get('location'))), /Kindle email removed/)
+  const clearedAccount = await (await get('/account', readerCookie)).text()
+  assert.doesNotMatch(clearedAccount, /name="kindleEmail" value="reader2@kindle\.com"/)
+  const clearPage = await (await get('/books', readerCookie)).text()
+  assert.doesNotMatch(clearPage, /name="recipient"/)
+  const noEmail = await postForm(`/media/${book.id}/send-kindle`, { returnTo: '/books' }, readerCookie)
+  assert.equal(noEmail.status, 303)
+  assert.match(decodeURIComponent(String(noEmail.headers.get('location'))), /Add your Kindle email under Account first/)
+})

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path'
 
-import { MediaStatus, MediaType } from './constants.js'
+import { MediaStatus, MediaType, Role } from './constants.js'
 import * as store from './db.js'
 import { HttpError } from './http.js'
 import { sendMail } from './mail.js'
@@ -61,6 +61,13 @@ store.failPendingKindleSends()
 // Kindle email addresses
 // ---------------------------------------------------------------------------
 
+export function normalizeKindleEmail(value) {
+  const email = String(value ?? '')
+    .trim()
+    .toLowerCase()
+  return EMAIL_PATTERN.test(email) ? email : ''
+}
+
 function normalizeRecipient(entry) {
   if (!entry || typeof entry !== 'object') return null
   const email = String(entry.email ?? '')
@@ -102,12 +109,85 @@ function storedRecipients() {
   }
 }
 
-export function listBookRecipients() {
-  return storedRecipients()
+/** The one Kindle email saved on an account, or ''. */
+export function userKindleEmail(user) {
+  return normalizeKindleEmail(user?.kindleEmail)
 }
 
-export function defaultBookRecipient() {
-  const list = storedRecipients()
+/** Saves or clears the one Kindle address an account owns. */
+export function setAccountKindleEmail(user, email, actor = user) {
+  const raw = String(email ?? '').trim()
+  const clean = normalizeKindleEmail(raw)
+  if (raw && !clean) throw new HttpError(400, 'Enter a valid email address')
+
+  store.updateUserKindleEmail(user.id, clean)
+  store.recordAudit(
+    actor?.id ?? null,
+    clean ? 'kindle.account_email' : 'kindle.account_email_cleared',
+    clean || `user ${user.id}`
+  )
+  console.log(`[discovarr] account Kindle email ${clean ? `saved for ${user.username}` : `cleared for ${user.username}`}`)
+  return clean
+}
+
+function accountRecipients() {
+  return store
+    .listUsers()
+    .map((account) => ({
+      email: normalizeKindleEmail(account.kindleEmail),
+      label: account.username,
+      account: account.username,
+      userId: account.id,
+    }))
+    .filter((entry) => entry.email)
+}
+
+/**
+ * The Kindle addresses one account can send to. An ordinary account has its
+ * own one address. The administrator sees every account's address and the
+ * shared list from Settings → Books, so the admin picker can switch between
+ * them.
+ */
+export function listBookRecipients(user = null) {
+  const own = userKindleEmail(user)
+  if (user && user.role !== Role.ADMIN) {
+    return own
+      ? [
+          {
+            email: own,
+            label: user.username,
+            account: user.username,
+            userId: user.id,
+            isDefault: true,
+            source: 'account',
+          },
+        ]
+      : []
+  }
+
+  const legacy = storedRecipients().map((recipient) => ({ ...recipient, source: 'shared' }))
+  if (!user) return legacy
+
+  const map = new Map()
+  for (const recipient of legacy) map.set(recipient.email, recipient)
+  for (const account of accountRecipients()) {
+    const prior = map.get(account.email)
+    map.set(account.email, {
+      ...account,
+      isDefault: prior?.isDefault ?? false,
+      source: 'account',
+    })
+  }
+
+  const list = [...map.values()]
+  if (!list.length) return []
+  const preferred = own || legacy.find((recipient) => recipient.isDefault)?.email || ''
+  const chosen = preferred && list.some((recipient) => recipient.email === preferred) ? preferred : list[0].email
+  return list.map((recipient) => ({ ...recipient, isDefault: recipient.email === chosen }))
+}
+
+export function defaultBookRecipient(user = null) {
+  const list = listBookRecipients(user)
   return list.find((recipient) => recipient.isDefault) ?? list[0] ?? null
 }
 
@@ -124,6 +204,9 @@ export function addBookRecipient({ email, label = '', makeDefault = false }, act
   const list = storedRecipients()
   if (list.some((recipient) => recipient.email === clean.email)) {
     throw new HttpError(400, 'That email address is already in the list')
+  }
+  if (accountRecipients().some((recipient) => recipient.email === clean.email)) {
+    throw new HttpError(400, 'That email address is already saved on an account')
   }
 
   if (makeDefault || list.length === 0) {
@@ -438,17 +521,33 @@ async function deliverBook({ sendId, media, user, recipient }) {
   }
 }
 
-function resolveSendRecipient(email, trusted = false) {
-  const list = storedRecipients()
-  const wanted = String(email ?? '').trim().toLowerCase()
-  if (wanted) {
-    const found = list.find((recipient) => recipient.email === wanted)
+function resolveSendRecipient(user, email, trusted = false) {
+  const list = listBookRecipients(user)
+  const raw = String(email ?? '').trim().toLowerCase()
+  if (raw) {
+    if (!EMAIL_PATTERN.test(raw)) throw new HttpError(400, 'Enter a valid email address')
+    const found = list.find((recipient) => recipient.email === raw)
     if (found) return found
-    if (trusted && EMAIL_PATTERN.test(wanted)) return { email: wanted, label: '', isDefault: false }
+    if (trusted) return { email: raw, label: '', isDefault: false }
+    if (user && user.role !== Role.ADMIN) {
+      throw new HttpError(
+        400,
+        userKindleEmail(user)
+          ? 'You can only send to your own Kindle email. Change it on your Account page.'
+          : 'Add your Kindle email under Account first'
+      )
+    }
     throw new HttpError(400, 'Choose an email address from the list in Settings → Books')
   }
   const fallback = list.find((recipient) => recipient.isDefault) ?? list[0] ?? null
-  if (!fallback) throw new HttpError(400, 'Add a Kindle email address in Settings → Books first')
+  if (!fallback) {
+    throw new HttpError(
+      400,
+      user && user.role !== Role.ADMIN
+        ? 'Add your Kindle email under Account first'
+        : 'Add a Kindle email under Account, or an email address in Settings → Books first'
+    )
+  }
   return fallback
 }
 
@@ -463,7 +562,7 @@ export function queueBookEmail(mediaId, user, options = {}) {
     throw new HttpError(400, 'Turn on book emails in Settings → Books first')
   }
 
-  const recipient = resolveSendRecipient(opts.email, opts.trusted === true)
+  const recipient = resolveSendRecipient(user, opts.email, opts.trusted === true)
   if (smtpMissing()) {
     throw new HttpError(400, 'Save a mail server host and sender address in Settings → Books first')
   }
@@ -557,13 +656,27 @@ export function autoSendBookToKindle(mediaId, userId) {
 }
 
 /** The latest send state for a book, so the button and poll can show it. */
-export function kindleSendState(mediaId) {
-  const send = store.latestKindleSendForMedia(Number(mediaId))
+export function kindleSendState(mediaId, user = null) {
+  // A normal account sees only sends to its own address; the admin sees the
+  // latest send for the book, whichever address it went to.
+  const own = user && user.role !== Role.ADMIN ? userKindleEmail(user) : ''
+  if (user && user.role !== Role.ADMIN && !own) {
+    return {
+      state: 'idle',
+      label: 'Send to Kindle',
+      recipient: '',
+      error: '',
+      filename: '',
+      sendId: null,
+      updatedAt: null,
+    }
+  }
+  const send = store.latestKindleSendForMedia(Number(mediaId), own)
   if (!send) {
     return {
       state: 'idle',
       label: 'Send to Kindle',
-      recipient: defaultBookRecipient()?.email ?? '',
+      recipient: defaultBookRecipient(user)?.email ?? '',
       error: '',
       filename: '',
       sendId: null,
@@ -588,7 +701,7 @@ export async function sendTestBookEmail(email, actor) {
     throw new Error('Save a mail server host and sender address first')
   }
 
-  const target = String(email ?? '').trim().toLowerCase() || defaultBookRecipient()?.email || ''
+  const target = String(email ?? '').trim().toLowerCase() || defaultBookRecipient(actor)?.email || ''
   if (!target) throw new Error('Add a Kindle email address first')
   if (!EMAIL_PATTERN.test(target)) throw new Error('That email address is not valid')
 

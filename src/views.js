@@ -2125,18 +2125,23 @@ export function poster(media, extraClass = '') {
  * The Send to Kindle button for an available ebook, beside the play button
  * spot on a card or title page. It sends straight to the default address.
  */
-export function kindleSendButton(media, returnTo = '/') {
+export function kindleSendButton(media, returnTo = '/', user = null) {
   if (!media?.id || !kindleButtonReady()) return ''
 
-  const recipients = listBookRecipients()
-  const recipient = defaultBookRecipient() ?? recipients[0] ?? null
-  const state = kindleSendState(media.id)
+  const recipients = listBookRecipients(user)
+  const recipient = defaultBookRecipient(user) ?? recipients[0] ?? null
+  const state = kindleSendState(media.id, user)
   const title = media.title ?? 'book'
   let hint
   if (state.state === 'pending') hint = `Sending to ${state.recipient}…`
   else if (state.state === 'sent') hint = `Sent to ${state.recipient}. Press to send again.`
   else if (state.state === 'failed') hint = state.error ? `Failed: ${state.error}` : 'Send failed. Press to try again.'
-  else hint = recipient ? `Send to ${recipient.email}` : 'Set a default email in Settings → Books'
+  else
+    hint = recipient
+      ? `Send to ${recipient.email}`
+      : user && user.role !== 'admin'
+        ? 'Add your Kindle email under Account'
+        : 'Set a default email in Settings → Books'
 
   const picker =
     recipients.length > 1
@@ -2162,12 +2167,12 @@ export function kindleSendButton(media, returnTo = '/') {
     </form>`
 }
 
-export function requestAction(item, local, returnTo, plex = null) {
+export function requestAction(item, local, returnTo, plex = null, user = null) {
   if (local && local.status === MediaStatus.AVAILABLE) {
     const type = local.mediaType ?? item?.mediaType
     const entry = { id: local.id ?? item?.id, title: local.title ?? item?.title }
     return `<span class="badge badge-available">Available</span>${
-      type === MediaType.BOOK ? kindleSendButton(entry, returnTo) : ''
+      type === MediaType.BOOK ? kindleSendButton(entry, returnTo, user) : ''
     }`
   }
 
@@ -2313,7 +2318,7 @@ export function cardRequestDialog({ movieProfiles = [], tvProfiles = [] } = {}) 
   </dialog>`
 }
 
-export function mediaCard(item, { returnTo = '/', local = null, plex = null, watch = null } = {}) {
+export function mediaCard(item, { returnTo = '/', local = null, plex = null, watch = null, user = null } = {}) {
   const entry = local ?? (item.id ? item : null)
   // A seeded or imported row can lack artwork while TMDB has it; prefer the
   // local record but borrow the poster rather than falling back to initials.
@@ -2392,7 +2397,7 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
     <div class="media-body">
       <a class="media-title" href="${href}"${preview}>${title}</a>
       <p class="media-meta">${escapeHtml(meta)}${year ? ` · ${escapeHtml(year)}` : ''}</p>
-      <div class="media-actions">${requestAction(item, entry, returnTo, plex)}${
+      <div class="media-actions">${requestAction(item, entry, returnTo, plex, user)}${
         plex
           ? `<a class="btn btn-sm btn-plex" href="${escapeHtml(plex.playUrl)}" target="_blank" rel="noreferrer noopener" title="Play ${title} on Plex" aria-label="Play ${title} on Plex">${btnIcon('play')}Play</a>`
           : watchButtons

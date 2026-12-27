@@ -118,6 +118,7 @@ import {
   removeBookRecipient,
   retryBookEmail,
   sendTestBookEmail,
+  setAccountKindleEmail,
   setDefaultBookRecipient,
 } from './kindle.js'
 import { upcomingTitles as loadUpcoming, trailerFor } from './tmdb.js'
@@ -759,7 +760,7 @@ async function scanCollections({ mediaType, filters, first = [], totalPages = 1 
   return { films: films.length, collections: await collectionsFor(films) }
 }
 
-function mediaGrid(items, { returnTo = '/', plex = {}, badges = new Map() } = {}) {
+function mediaGrid(items, { returnTo = '/', plex = {}, badges = new Map(), user = null } = {}) {
   if (!items.length) return '<p class="empty">Nothing found.</p>'
 
   return `<div class="grid" data-fill>${items
@@ -770,6 +771,7 @@ function mediaGrid(items, { returnTo = '/', plex = {}, badges = new Map() } = {}
         local,
         plex: plexFor(plex, item.mediaType, item.tmdbId),
         watch: badges.get(cardKey(item.mediaType, item.tmdbId)) ?? null,
+        user,
       })
     })
     .join('')}</div>`
@@ -1114,6 +1116,7 @@ function discoverBody({
               local,
               plex: plexFor(plex, item.mediaType, item.tmdbId),
               watch: badges.get(cardKey(item.mediaType, item.tmdbId)) ?? null,
+              user,
             })
           )
           .join('')}</div>`
@@ -2157,7 +2160,7 @@ function booksRail(filters, genres) {
 }
 
 /** The Books tab: shelf, search, filters and pages, like Discover for books. */
-function booksBody({ items, filters, page, totalPages, enabled, configured, catalog = false, error = null }) {
+function booksBody({ items, filters, page, totalPages, enabled, configured, catalog = false, error = null, user = null }) {
   const recommendations = filters.section === 'recommendations'
   const requested = filters.section === 'requested'
   const heading = recommendations
@@ -2181,7 +2184,7 @@ function booksBody({ items, filters, page, totalPages, enabled, configured, cata
 
   const grid = items.length
     ? `<div class="books-grid">${items
-        .map((item) => mediaCard(item, { returnTo: bookHref(filters), local: item }))
+        .map((item) => mediaCard(item, { returnTo: bookHref(filters), local: item, user }))
         .join('')}</div>`
     : `<p class="empty">${
         recommendations
@@ -2269,7 +2272,7 @@ function bookDetailBody({ user, media, related = [], editions = [], seriesName =
 
   const sendButton =
     available && !audio
-      ? kindleSendButton({ id: state.owned?.id ?? media.id, title: media.title }, `/media/${media.id}`)
+      ? kindleSendButton({ id: state.owned?.id ?? media.id, title: media.title }, `/media/${media.id}`, user)
       : ''
   // Every media page uses the same Request / Requested / Available words and
   // the same control sizes as the cards in Cinema.
@@ -2303,7 +2306,7 @@ function bookDetailBody({ user, media, related = [], editions = [], seriesName =
             : 'this author'
         }</h2>
         <div class="books-grid">${related
-          .map((item) => mediaCard(item, { returnTo: `/media/${media.id}`, local: item }))
+          .map((item) => mediaCard(item, { returnTo: `/media/${media.id}`, local: item, user }))
           .join('')}</div>
       </section>`
       : ''
@@ -2454,7 +2457,7 @@ function bookDetailBody({ user, media, related = [], editions = [], seriesName =
  * printed a wall of every logo or genre above the results; those lists now live
  * in the right-hand rail as toggles, so the grid gets the whole page.
  */
-async function catalogueBody({ browse, basePath, mediaType, filters, page = 1, plex }) {
+async function catalogueBody({ browse, basePath, mediaType, filters, page = 1, plex, user = null }) {
   const isMovie = mediaType === MediaType.MOVIE
   const label =
     browse === 'networks' ? 'Networks' : browse === 'studios' ? 'Studios' : isMovie ? 'Movie genres' : 'Series genres'
@@ -2584,7 +2587,7 @@ async function catalogueBody({ browse, basePath, mediaType, filters, page = 1, p
     ? collections.length
       ? `<div class="grid">${collections.map((collection) => collectionCard(collection)).join('')}</div>`
       : '<p class="empty">No collections match these filters.</p>'
-    : mediaGrid(items, { returnTo: browseHref(basePath, filterParams(filters)), plex, badges })
+    : mediaGrid(items, { returnTo: browseHref(basePath, filterParams(filters)), plex, badges, user })
 
   return discoverLayout(
     browse,
@@ -2664,7 +2667,7 @@ async function recommendationsBody({ user, plex }) {
         <p class="muted">${escapeHtml(reason)}</p>
       </div>
     </div>
-    ${mediaGrid(items, { returnTo: '/recommendations', plex })}`
+    ${mediaGrid(items, { returnTo: '/recommendations', plex, user })}`
   )
 }
 
@@ -3251,7 +3254,7 @@ function episodesHtml(season) {
 // Requests
 // ---------------------------------------------------------------------------
 
-function watchlistBody({ items, type = 'all', notice, error }) {
+function watchlistBody({ items, type = 'all', notice, error, user = null }) {
   const isBook = (item) => item.mediaType === MediaType.BOOK || item.mediaType === MediaType.AUDIOBOOK
   const shown =
     type === 'books' ? items.filter(isBook) : type === 'media' ? items.filter((item) => !isBook(item)) : items
@@ -3310,7 +3313,9 @@ function watchlistBody({ items, type = 'all', notice, error }) {
                 activeRequests: Math.max(local.activeRequests ?? 0, active.length, state?.active ?? 0),
               }
             : null,
-          '/watchlist'
+          '/watchlist',
+          null,
+          user
         )}</div>
       </div>
       <form method="post" action="/watchlist/toggle">
@@ -3764,6 +3769,22 @@ function accountBody({ user, quota, notice, error }) {
       <p><strong>${escapeHtml(user.username)}</strong> <span class="muted">${escapeHtml(user.email)}</span></p>
       <p class="muted small">Monthly quotas: movies ${quota.movie.used}/${quota.movie.limit || '∞'} · series ${quota.tv.used}/${quota.tv.limit || '∞'}</p>
     </section>
+
+    <form method="post" action="/account/kindle-email" class="stack panel">
+      <h2 style="margin: 0">Kindle email</h2>
+      <p class="muted small">Add the email address for your Kindle. Each account can save one address. Books you send go only to this address. The admin can see it and pick it when sending.</p>
+      <label>Kindle email
+        <input type="email" name="kindleEmail" value="${escapeHtml(user.kindleEmail ?? '')}" placeholder="you@kindle.com" inputmode="email" autocomplete="email" autocapitalize="off" autocorrect="off" spellcheck="false" />
+      </label>
+      <div class="request-actions">
+        <button class="btn btn-sm" type="submit">Save Kindle email</button>
+        ${
+          user.kindleEmail
+            ? '<button class="btn btn-sm btn-danger" type="submit" name="clear" value="1" formnovalidate>Remove email</button>'
+            : ''
+        }
+      </div>
+    </form>
 
     <form method="post" action="/account/password" class="stack panel">
       <h2 style="margin: 0">Change password</h2>
@@ -4298,6 +4319,7 @@ export function registerPageRoutes(router) {
           configured: (readarr.enabled && readarr.configured) || (shelfarr.enabled && shelfarr.configured),
           catalog,
           error: catalogError,
+          user,
         }),
         booksRail(filters, genres)
       ),
@@ -4346,7 +4368,7 @@ export function registerPageRoutes(router) {
             ? `<div class="books-grid">${books
                 .slice((currentPage - 1) * BOOK_PER_PAGE, currentPage * BOOK_PER_PAGE)
                 .map((item) =>
-                  mediaCard(item, { returnTo: `/books/author?name=${encodeURIComponent(name)}`, local: item })
+                  mediaCard(item, { returnTo: `/books/author?name=${encodeURIComponent(name)}`, local: item, user })
                 )
                 .join('')}</div>`
             : '<p class="empty">No books by this author on the shelf yet.</p>'
@@ -4385,12 +4407,12 @@ export function registerPageRoutes(router) {
   })
 
   router.get('/api/v1/kindle/status', ({ req, res, url }) => {
-    requireUser(req)
+    const user = requireUser(req)
     const mediaId = Number(url.searchParams.get('mediaId') ?? url.searchParams.get('media'))
     if (!Number.isInteger(mediaId) || mediaId <= 0) {
       return sendJson(res, 400, { error: 'A book id is required' })
     }
-    sendJson(res, 200, kindleSendState(mediaId), { 'cache-control': 'private, no-store' })
+    sendJson(res, 200, kindleSendState(mediaId, user), { 'cache-control': 'private, no-store' })
   })
 
   router.get('/search/suggest', async ({ req, res, url }) => {
@@ -4492,6 +4514,7 @@ export function registerPageRoutes(router) {
         filters: filtersFromParams(url.searchParams),
         page: pageNumber(url.searchParams.get('page')),
         plex: await plexEntries(),
+        user,
       }),
     })
   })
@@ -4511,6 +4534,7 @@ export function registerPageRoutes(router) {
         filters: filtersFromParams(url.searchParams),
         page: pageNumber(url.searchParams.get('page')),
         plex: await plexEntries(),
+        user,
       }),
     })
   })
@@ -4534,6 +4558,7 @@ export function registerPageRoutes(router) {
         filters: filtersFromParams(url.searchParams),
         page: pageNumber(url.searchParams.get('page')),
         plex: await plexEntries(),
+        user,
       }),
     })
   })
@@ -4926,6 +4951,7 @@ export function registerPageRoutes(router) {
         type,
         notice: url.searchParams.get('notice'),
         error: url.searchParams.get('err'),
+        user,
       }),
     })
   })
@@ -5342,6 +5368,19 @@ export function registerPageRoutes(router) {
       res,
       withMessage('/settings?tab=general', removed ? 'notice' : 'err', removed ? 'Token revoked' : 'Token not found')
     )
+  })
+
+  router.post('/account/kindle-email', async ({ req, res }) => {
+    const user = requireUser(req)
+    const body = await readBody(req)
+    const clear = body.clear !== undefined || String(body.kindleEmail ?? '').trim() === ''
+
+    try {
+      setAccountKindleEmail(user, clear ? '' : body.kindleEmail, user)
+      redirect(res, withMessage('/account', 'notice', clear ? 'Kindle email removed' : 'Kindle email saved'))
+    } catch (error) {
+      failure(res, '/account', error)
+    }
   })
 
   router.post('/account/notifications', async ({ req, res }) => {
