@@ -332,12 +332,12 @@ async function cached(key, load) {
  * `pages` is how many Google result pages the shelf wants. Each page is asked
  * for once and then cached, so the next request only fetches what is new.
  */
-export async function importBookCatalog({ query = '', pages = 1, audiobooks = true } = {}) {
+export async function importBookCatalog({ query = '', pages = 1, audiobooks = true, orderBy: requestedOrderBy = '', fresh = false } = {}) {
   if (!bookCatalogConfigured()) return { imported: 0, errors: [], ids: [], more: false }
 
   const term = String(query ?? '').trim()
   // Browsing reads as a shelf of new books; a search reads as relevance.
-  const orderBy = term ? 'relevance' : 'newest'
+  const orderBy = requestedOrderBy === 'newest' ? 'newest' : term ? 'relevance' : 'newest'
   const wanted = Math.min(MAX_CATALOG_PAGES, Math.max(1, Number(pages) || 1))
 
   const identifier = parseBookIdentifier(term)
@@ -352,14 +352,14 @@ export async function importBookCatalog({ query = '', pages = 1, audiobooks = tr
       const offset = index * GOOGLE_PAGE_SIZE
       let books
       try {
-        books = await cached(`google:${term.toLowerCase()}:${offset}:${orderBy}`, () =>
+        const loadGoogle = () =>
           searchGoogleBooks({
             query: term || 'subject:fiction',
             startIndex: offset,
             maxResults: GOOGLE_PAGE_SIZE,
             orderBy,
           })
-        )
+        books = await (fresh ? loadGoogle() : cached(`google:${term.toLowerCase()}:${offset}:${orderBy}`, loadGoogle))
       } catch (error) {
         errors.push(error.message)
         break
@@ -389,9 +389,8 @@ export async function importBookCatalog({ query = '', pages = 1, audiobooks = tr
   if (audiobooks) {
     const audioTerm = term || 'unabridged'
     try {
-      const audio = await cached(`audio:${audioTerm.toLowerCase()}`, () =>
-        searchAudiobooks({ query: audioTerm, limit: 200 })
-      )
+      const loadAudio = () => searchAudiobooks({ query: audioTerm, limit: 200 })
+      const audio = await (fresh ? loadAudio() : cached(`audio:${audioTerm.toLowerCase()}`, loadAudio))
       for (const item of audio.items.slice(0, GOOGLE_PAGE_SIZE * wanted)) {
         saveCatalogItem(item)
         ids.push(item.tmdbId)

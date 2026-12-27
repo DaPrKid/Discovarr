@@ -76,6 +76,7 @@ import {
   personDetails,
   recommendedTitles,
   searchPage,
+  searchPeople,
   searchTmdb,
   seasonDetails,
   studioOptions,
@@ -96,6 +97,7 @@ import {
   testBookCatalog,
 } from './bookcatalog.js'
 import { parseBookIdentifier } from './bookident.js'
+import { followKey, isFollowing, toggleFollow } from './follows.js'
 import { cardKey, cardLinks, serviceLinks } from './watch.js'
 import {
   forgetPlex,
@@ -1082,6 +1084,8 @@ function discoverBody({
   collections = null,
   badges = new Map(),
   trailers = new Map(),
+  authors = [],
+  people = [],
 }) {
   const tabs = [
     ['all', 'All'],
@@ -1120,11 +1124,46 @@ function discoverBody({
             })
           )
           .join('')}</div>`
-      : `<p class="empty">Nothing found. ${
-          source === 'local'
-            ? 'Add a TMDB API key in settings to search the full catalog.'
-            : 'Try a wider filter.'
-        }</p>`)
+      : authors.length || people.length
+        ? ''
+        : `<p class="empty">Nothing found. ${
+            source === 'local'
+              ? 'Add a TMDB API key in settings to search the full catalog.'
+              : 'Try a wider filter.'
+          }</p>`)
+
+  const authorCards = authors.length
+    ? `<section class="people-section">
+        <h2 class="section-title">Authors</h2>
+        <div class="people-grid">${authors
+          .map(
+            (author) => `<a class="person-card" href="${escapeHtml(authorHref(author.name))}">
+              <span class="person-avatar">${escapeHtml(initials(author.name))}</span>
+              <span class="person-card-text"><strong>${escapeHtml(author.name)}</strong><span class="muted small">Author · ${author.count} book${author.count === 1 ? '' : 's'}</span></span>
+            </a>`
+          )
+          .join('')}</div>
+      </section>`
+    : ''
+  const peopleCards = people.length
+    ? `<section class="people-section">
+        <h2 class="section-title">Actors and people</h2>
+        <div class="people-grid">${people
+          .map(
+            (person) => `<a class="person-card" href="/person/${person.id}">
+              ${
+                person.profilePath
+                  ? `<img class="person-avatar" src="${escapeHtml(artwork(person.profilePath, 'w185'))}" alt="" loading="lazy" />`
+                  : `<span class="person-avatar">${escapeHtml(initials(person.name))}</span>`
+              }
+              <span class="person-card-text"><strong>${escapeHtml(person.name)}</strong><span class="muted small">${escapeHtml(
+                `${departmentLabel(person.department)}${person.knownFor ? ` · ${person.knownFor}` : ''}`
+              )}</span></span>
+            </a>`
+          )
+          .join('')}</div>
+      </section>`
+    : ''
 
   const subtitle = query
     ? 'Request anything you find for the library.'
@@ -1239,6 +1278,8 @@ function discoverBody({
       </form>
     </div>
     ${alert({ error })}
+    ${authorCards}
+    ${peopleCards}
     ${hero}
     ${query || filtered ? '' : `<div class="tabs">${tabLinks}</div>`}
     ${grid}
@@ -1478,6 +1519,49 @@ function bookSeriesName(media) {
 /** The author page, so a name on a book page opens every book by that author. */
 function authorHref(name) {
   return `/books/author?name=${encodeURIComponent(String(name ?? '').split(',')[0].trim())}`
+}
+
+function authorNames(value) {
+  return String(value ?? '')
+    .split(/[,;]/)
+    .map((name) => name.trim())
+    .filter(Boolean)
+}
+
+/** Authors of the books that matched a search, with how many books each has. */
+function matchingAuthors(query, books) {
+  if (!String(query ?? '').trim()) return []
+
+  const found = new Map()
+  for (const book of books) {
+    for (const name of authorNames(book.author)) {
+      const lower = name.toLowerCase()
+      const entry = found.get(lower) ?? { name, count: 0 }
+      entry.count += 1
+      found.set(lower, entry)
+    }
+  }
+  return [...found.values()]
+    .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name))
+    .slice(0, 4)
+}
+
+function departmentLabel(department) {
+  const labels = { Acting: 'Actor', Directing: 'Director', Writing: 'Writer', Production: 'Producer' }
+  return labels[department] ?? department ?? 'Actor'
+}
+
+function followButton(user, { kind, key, name, imagePath = '', returnTo }) {
+  if (!user) return ''
+  const following = isFollowing(user.id, kind, key)
+  return `<form method="post" action="/follows/toggle" class="follow-form">
+      <input type="hidden" name="kind" value="${escapeHtml(kind)}" />
+      <input type="hidden" name="key" value="${escapeHtml(String(key ?? ''))}" />
+      <input type="hidden" name="name" value="${escapeHtml(name ?? '')}" />
+      <input type="hidden" name="returnTo" value="${escapeHtml(returnTo ?? '/')}" />
+      ${imagePath ? `<input type="hidden" name="imagePath" value="${escapeHtml(imagePath)}" />` : ''}
+      <button class="btn btn-sm${following ? ' btn-ghost is-following' : ''}" type="submit" aria-pressed="${following}">${following ? 'Following' : 'Follow'}</button>
+    </form>`
 }
 
 /** The other works by this author, one card per work, the same series first. */
@@ -2766,7 +2850,7 @@ function castPanel(details) {
 }
 
 /** One person: photo, biography and every title they are credited in. */
-function personBody({ person, page = 1, plex = {} }) {
+function personBody({ person, page = 1, plex = {}, user = null }) {
   const totalPages = Math.max(1, Math.ceil(person.credits.length / PER_PAGE))
   const current = Math.min(page, totalPages)
   const credits = person.credits.slice((current - 1) * PER_PAGE, current * PER_PAGE)
@@ -2798,7 +2882,16 @@ function personBody({ person, page = 1, plex = {} }) {
           : `<div class="person-photo person-photo-empty">${escapeHtml(initials(person.name))}</div>`
       }
       <div class="person-info">
-        <h1>${escapeHtml(person.name)}</h1>
+        <div class="person-title">
+          <h1>${escapeHtml(person.name)}</h1>
+          ${followButton(user, {
+            kind: 'person',
+            key: String(person.id),
+            name: person.name,
+            imagePath: person.profilePath ?? '',
+            returnTo: `/person/${person.id}`,
+          })}
+        </div>
         ${
           facts.length
             ? `<dl class="facts">${facts
@@ -3696,7 +3789,7 @@ function notificationsBody({ items, notice, error }) {
   return `<div class="page-head">
       <div>
         <h1>Notifications</h1>
-        <p class="muted">Updates about your own requests.</p>
+        <p class="muted">Updates about your own requests and people you follow.</p>
       </div>
       ${
         items.some((item) => !item.readAt)
@@ -3807,6 +3900,7 @@ function accountBody({ user, quota, notice, error }) {
         <label class="checkbox"><input type="checkbox" name="events" value="2" ${(user.notifyEvents ?? 0) & 2 ? 'checked' : ''} /> <span>My request is declined</span></label>
         <label class="checkbox"><input type="checkbox" name="events" value="4" ${(user.notifyEvents ?? 0) & 4 ? 'checked' : ''} /> <span>A title I asked for becomes available</span></label>
         <label class="checkbox"><input type="checkbox" name="events" value="8" ${(user.notifyEvents ?? 0) & 8 ? 'checked' : ''} /> <span>A request of mine fails to send</span></label>
+        <label class="checkbox"><input type="checkbox" name="events" value="16" ${(user.notifyEvents ?? 0) & 16 ? 'checked' : ''} /> <span>New books or titles from authors and actors I follow</span></label>
       </fieldset>
       <button class="btn btn-sm" type="submit">Save notification preferences</button>
     </form>
@@ -4116,7 +4210,7 @@ export function registerPageRoutes(router) {
       const imported = await importBookCatalog({ query }).catch(() => null)
       if (identifier) identifierIds = new Set(imported?.ids ?? [])
     }
-    const bookItems = unifiedSearch
+    const bookMatches = unifiedSearch
       ? groupBookEditions(
           filterBooks(
             mergeBookShelf([
@@ -4136,9 +4230,13 @@ export function registerPageRoutes(router) {
             identifierIds
           )
         )
-          .slice(0, 8)
-          .map((item) => ({ item, local: item }))
       : []
+    const bookItems = unifiedSearch ? bookMatches.slice(0, 8).map((item) => ({ item, local: item })) : []
+    const authors = unifiedSearch ? matchingAuthors(query, bookMatches) : []
+    let people = []
+    if (unifiedSearch && configured) {
+      people = await searchPeople(query).catch(() => [])
+    }
 
     if (!filtered) {
       const identifierOnly = Boolean(identifier && identifierIds && identifierIds.size)
@@ -4246,6 +4344,8 @@ export function registerPageRoutes(router) {
         collections,
         badges,
         trailers,
+        authors,
+        people,
       }),
     })
   })
@@ -4339,22 +4439,33 @@ export function registerPageRoutes(router) {
       await importBookCatalog({ query: `inauthor:"${name}"`, pages: 2 }).catch(() => null)
     }
 
-    const shelf = mergeBookShelf([
-      ...getCatalog({ type: MediaType.BOOK, userId: user.id }),
-      ...getCatalog({ type: MediaType.AUDIOBOOK, userId: user.id }),
-    ])
     const wanted = name.toLowerCase()
-    const books = groupBookEditions(
-      shelf.filter((item) =>
-        String(item.author ?? '')
-          .split(',')
-          .some((author) => author.trim().toLowerCase() === wanted)
-      )
-    ).sort((left, right) => String(right.releaseDate ?? '').localeCompare(String(left.releaseDate ?? '')))
+    function loadAuthorBooks() {
+      const shelf = mergeBookShelf([
+        ...getCatalog({ type: MediaType.BOOK, userId: user.id }),
+        ...getCatalog({ type: MediaType.AUDIOBOOK, userId: user.id }),
+      ])
+      return groupBookEditions(
+        shelf.filter((item) =>
+          String(item.author ?? '')
+            .split(/[,;]/)
+            .some((author) => author.trim().toLowerCase() === wanted)
+        )
+      ).sort((left, right) => String(right.releaseDate ?? '').localeCompare(String(left.releaseDate ?? '')))
+    }
+
+    let books = loadAuthorBooks()
+    // A catalogue that does not answer its author field still gets the plain
+    // name search before the page gives up.
+    if (!books.length && bookCatalogConfigured()) {
+      await importBookCatalog({ query: name, pages: 1 }).catch(() => null)
+      books = loadAuthorBooks()
+    }
 
     const page = pageNumber(url.searchParams.get('page'))
     const totalPages = Math.max(1, Math.ceil(books.length / BOOK_PER_PAGE))
     const currentPage = Math.min(page, totalPages)
+    const returnTo = `/books/author?name=${encodeURIComponent(name)}`
 
     render(res, 200, {
       title: name,
@@ -4362,14 +4473,18 @@ export function registerPageRoutes(router) {
       active: 'books',
       body: `<div class="books-page">
         <a class="back" href="/books">← Back to books</a>
-        <div class="page-head"><h1>${escapeHtml(name)}</h1></div>
+        <div class="page-head author-head">
+          <div>
+            <h1>${escapeHtml(name)}</h1>
+            <p class="muted">Author · ${books.length} book${books.length === 1 ? '' : 's'}</p>
+          </div>
+          ${followButton(user, { kind: 'author', key: name, name, returnTo })}
+        </div>
         ${
           books.length
             ? `<div class="books-grid">${books
                 .slice((currentPage - 1) * BOOK_PER_PAGE, currentPage * BOOK_PER_PAGE)
-                .map((item) =>
-                  mediaCard(item, { returnTo: `/books/author?name=${encodeURIComponent(name)}`, local: item, user })
-                )
+                .map((item) => mediaCard(item, { returnTo, local: item, user }))
                 .join('')}</div>`
             : '<p class="empty">No books by this author on the shelf yet.</p>'
         }
@@ -4476,7 +4591,31 @@ export function registerPageRoutes(router) {
       if (bookType) found = groupBookEditions(found)
     }
 
-    const results = found.slice(0, 8).map((item) => {
+    const shelfBooks =
+      type === 'all'
+        ? groupBookEditions([
+            ...getCatalog({ type: MediaType.BOOK, query, userId: user.id }),
+            ...getCatalog({ type: MediaType.AUDIOBOOK, query, userId: user.id }),
+          ])
+        : []
+    const authors = type === 'all' ? matchingAuthors(query, shelfBooks) : []
+    const people = type === 'all' && tmdbConfigured() ? await searchPeople(query).catch(() => []) : []
+
+    const authorResults = authors.map((author) => ({
+      title: author.name,
+      href: authorHref(author.name),
+      posterPath: null,
+      meta: `Author · ${author.count} book${author.count === 1 ? '' : 's'}`,
+      available: false,
+    }))
+    const peopleResults = people.map((person) => ({
+      title: person.name,
+      href: `/person/${person.id}`,
+      posterPath: person.profilePath,
+      meta: `${departmentLabel(person.department)}${person.knownFor ? ` · ${person.knownFor}` : ''}`,
+      available: false,
+    }))
+    const titleResults = found.slice(0, 8).map((item) => {
       const local = item.tmdbId ? store.getMediaByTmdb(item.tmdbId, item.mediaType) : null
       const year = String(item.releaseDate ?? '').slice(0, 4)
       return {
@@ -4495,6 +4634,7 @@ export function registerPageRoutes(router) {
         available: local?.status === MediaStatus.AVAILABLE,
       }
     })
+    const results = [...authorResults, ...peopleResults, ...titleResults].slice(0, 10)
 
     sendJson(res, 200, { results }, { 'cache-control': 'private, no-store' })
   })
@@ -4592,6 +4732,7 @@ export function registerPageRoutes(router) {
           person,
           page: pageNumber(url.searchParams.get('page')),
           plex: await plexEntries(),
+          user,
         }),
       })
     } catch (error) {
@@ -5368,6 +5509,31 @@ export function registerPageRoutes(router) {
       res,
       withMessage('/settings?tab=general', removed ? 'notice' : 'err', removed ? 'Token revoked' : 'Token not found')
     )
+  })
+
+  router.post('/follows/toggle', async ({ req, res }) => {
+    const user = requireUser(req)
+    const body = await readBody(req)
+    const returnTo = safeReturn(body.returnTo, '/')
+    const kind = body.kind === 'author' || body.kind === 'person' ? body.kind : ''
+    const key = followKey(kind, body.key)
+
+    try {
+      if (!kind || !key) throw new HttpError(400, 'Unknown follow request')
+      const result = await toggleFollow(user, {
+        kind,
+        key,
+        name: body.name,
+        imagePath: body.imagePath,
+      })
+      const name = result.follow?.name ?? (String(body.name ?? '').trim() || 'this person')
+      redirect(
+        res,
+        withMessage(returnTo, 'notice', result.following ? `Following ${name}` : `Unfollowed ${name}`)
+      )
+    } catch (error) {
+      failure(res, returnTo, error)
+    }
   })
 
   router.post('/account/kindle-email', async ({ req, res }) => {

@@ -5868,3 +5868,20 @@ dialog { overscroll-behavior: contain; }
 .quota input { min-width: 0; width: 100%; }
 .permissions .checkbox { max-width: 100%; }
 .permissions .checkbox span { overflow-wrap: anywhere; }
+
+/* Followed authors and actors, and people cards in Discover search. */
+.follow-form { display: inline-flex; margin: 0; }
+.follow-form .is-following { color: var(--muted); }
+.person-title { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.person-title h1 { margin-bottom: 0; }
+.page-head.author-head { flex-direction: row; align-items: center; text-align: left; }
+.people-section { margin: 0 0 24px; }
+.people-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.person-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); }
+.person-avatar { flex: none; width: 48px; height: 48px; border-radius: 50%; object-fit: cover; display: grid; place-items: center; background: var(--surface-2); color: #c3b3ff; font-weight: 700; }
+.person-card-text { display: grid; gap: 2px; min-width: 0; }
+.person-card-text strong, .person-card-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) { .person-card:hover { border-color: var(--accent); } }
+@media (max-width: 640px) { .page-head.author-head { flex-direction: column; align-items: flex-start; } }
+.book-author-link { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 0.76rem; text-align: inherit; }
+@media (hover: hover) { .book-author-link:hover { color: var(--accent); } }

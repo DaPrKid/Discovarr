@@ -210,7 +210,7 @@ function navigation({ user, active, appName, canManageSettings }) {
         )
         .join('')}
     </nav>
-    <form class="search topbar-search" method="get" action="/" data-suggest="/search/suggest">
+    <form class="search topbar-search" method="get" action="/" data-suggest="/search/suggest" data-search-auto>
       <input type="search" name="q" placeholder="Search films, series, books" aria-label="Search films, series and books" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
       <button class="btn btn-ghost btn-sm" type="submit">Search</button>
     </form>
@@ -1599,7 +1599,7 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
         input.setAttribute('autocomplete', 'off')
         input.addEventListener('input', function () {
           clearTimeout(timer)
-          timer = setTimeout(load, 180)
+          timer = setTimeout(load, 3000)
         })
         input.addEventListener('keydown', function (event) {
           if (panel.hidden || !items.length) return
@@ -1660,11 +1660,11 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
           input.addEventListener('input', function () {
             stop()
             var value = input.value.trim()
-            if (value.length < 2 || value === initial) {
+            if (!value.length || value === initial) {
               paint('', false)
               return
             }
-            paint('Searching soon…', true)
+            paint('Searching in 3 seconds…', true)
             timer = setTimeout(function () {
               if (input.value.trim() === initial) return
               paint('Searching…', false)
@@ -1674,7 +1674,7 @@ export function layout({ appName = 'Discovarr', title = '', user = null, active 
           })
           form.addEventListener('submit', function () {
             stop()
-            if (input.value.trim().length >= 2) paint('Searching…', false)
+            if (input.value.trim().length >= 1) paint('Searching…', false)
           })
         })
       })()
@@ -2371,6 +2371,10 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
         })
 
   const cardTitle = view.title ?? item.title ?? ''
+  const bookAuthor =
+    mediaType === MediaType.BOOK || mediaType === MediaType.AUDIOBOOK
+      ? String(view.author ?? '').split(',')[0].trim()
+      : ''
   const watchButtons = streams
     .map(
       (service) =>
@@ -2397,6 +2401,7 @@ export function mediaCard(item, { returnTo = '/', local = null, plex = null, wat
     <div class="media-body">
       <a class="media-title" href="${href}"${preview}>${title}</a>
       <p class="media-meta">${escapeHtml(meta)}${year ? ` · ${escapeHtml(year)}` : ''}</p>
+      ${bookAuthor ? `<a class="book-author-link" href="/books/author?name=${escapeHtml(encodeURIComponent(bookAuthor))}">More by ${escapeHtml(bookAuthor)}</a>` : ''}
       <div class="media-actions">${requestAction(item, entry, returnTo, plex, user)}${
         plex
           ? `<a class="btn btn-sm btn-plex" href="${escapeHtml(plex.playUrl)}" target="_blank" rel="noreferrer noopener" title="Play ${title} on Plex" aria-label="Play ${title} on Plex">${btnIcon('play')}Play</a>`

@@ -220,7 +220,7 @@ db.exec(`
  * (which reads as version 0) and is written to be safe to re-run, because those
  * installs already hold most of these columns.
  */
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 const MIGRATIONS = [
   [
@@ -351,6 +351,36 @@ const MIGRATIONS = [
       // Each account keeps one Kindle address for Send to Kindle. The admin
       // sees every account's address and can pick between them.
       ensureColumn('users', 'kindle_email', "TEXT NOT NULL DEFAULT ''")
+    },
+  ],
+  [
+    12,
+    'followed authors and actors',
+    () => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS follows (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+          kind TEXT NOT NULL,
+          follow_key TEXT NOT NULL,
+          name TEXT NOT NULL,
+          image_path TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          UNIQUE (user_id, kind, follow_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_follows_kind_key ON follows (kind, follow_key);
+        CREATE TABLE IF NOT EXISTS follow_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          follow_id INTEGER NOT NULL REFERENCES follows (id) ON DELETE CASCADE,
+          item_key TEXT NOT NULL,
+          title TEXT NOT NULL,
+          href TEXT NOT NULL DEFAULT '',
+          release_date TEXT NOT NULL DEFAULT '',
+          media_type TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          UNIQUE (follow_id, item_key)
+        );
+      `)
     },
   ],
 ]
@@ -1089,6 +1119,97 @@ export function removeFromWatchlist(userId, tmdbId, mediaType) {
   )
 }
 
+// ---------------------------------------------------------------------------
+// Followed authors and actors
+// ---------------------------------------------------------------------------
+
+function mapFollow(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    userId: row.user_id,
+    kind: row.kind,
+    key: row.follow_key,
+    name: row.name,
+    imagePath: row.image_path ?? '',
+    createdAt: row.created_at,
+  }
+}
+
+function mapFollowItem(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    followId: row.follow_id,
+    key: row.item_key,
+    title: row.title,
+    href: row.href ?? '',
+    releaseDate: row.release_date ?? '',
+    mediaType: row.media_type ?? '',
+    createdAt: row.created_at,
+  }
+}
+
+export function listFollows() {
+  return db.prepare('SELECT * FROM follows ORDER BY id ASC').all().map(mapFollow)
+}
+
+export function listFollowsForUser(userId) {
+  return db
+    .prepare('SELECT * FROM follows WHERE user_id = ? ORDER BY created_at DESC, id DESC')
+    .all(Number(userId))
+    .map(mapFollow)
+}
+
+export function findFollow(userId, kind, key) {
+  return mapFollow(
+    db
+      .prepare('SELECT * FROM follows WHERE user_id = ? AND kind = ? AND follow_key = ?')
+      .get(Number(userId), String(kind), String(key))
+  )
+}
+
+export function createFollow({ userId, kind, key, name, imagePath = '' }) {
+  db.prepare(
+    'INSERT INTO follows (user_id, kind, follow_key, name, image_path, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(Number(userId), String(kind), String(key), String(name), String(imagePath ?? ''), timestamp())
+  return findFollow(userId, kind, key)
+}
+
+export function deleteFollow(id) {
+  return Number(db.prepare('DELETE FROM follows WHERE id = ?').run(Number(id)).changes)
+}
+
+export function listFollowItems(followId) {
+  return db
+    .prepare('SELECT * FROM follow_items WHERE follow_id = ? ORDER BY id ASC')
+    .all(Number(followId))
+    .map(mapFollowItem)
+}
+
+export function countFollowItems(followId) {
+  return db.prepare('SELECT COUNT(*) AS count FROM follow_items WHERE follow_id = ?').get(Number(followId)).count
+}
+
+/** Records one item for a follow; false when the item was already recorded. */
+export function addFollowItem({ followId, key, title, href = '', releaseDate = '', mediaType = '' }) {
+  const info = db
+    .prepare(
+      `INSERT OR IGNORE INTO follow_items (follow_id, item_key, title, href, release_date, media_type, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      Number(followId),
+      String(key),
+      String(title),
+      String(href ?? ''),
+      String(releaseDate ?? ''),
+      String(mediaType ?? ''),
+      timestamp()
+    )
+  return Number(info.changes) > 0
+}
+
 /** Everyone who saved this title, so the sync can tell them when it lands. */
 export function listWatchers(tmdbId, mediaType) {
   return db
@@ -1353,6 +1474,8 @@ export function writeSnapshotTo(target) {
  */
 export const RESTORE_TABLES = Object.freeze([
   'users',
+  'follows',
+  'follow_items',
   'media',
   'seasons',
   'requests',

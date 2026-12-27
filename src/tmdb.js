@@ -136,6 +136,30 @@ export async function searchTmdb(query, type = 'all') {
   return items.slice(0, 30)
 }
 
+/** People (actors, directors and writers) that match a search word. */
+export async function searchPeople(query) {
+  const data = await tmdbGet('/search/person', { query, include_adult: 'false', page: 1 })
+  return (data.results ?? [])
+    .map((raw) => {
+      const name = String(raw?.name ?? '').trim()
+      if (!raw?.id || !name) return null
+      const knownFor = (Array.isArray(raw.known_for) ? raw.known_for : [])
+        .map((item) => item?.title ?? item?.name ?? '')
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(', ')
+      return {
+        id: Number(raw.id),
+        name,
+        profilePath: raw.profile_path ?? null,
+        department: String(raw.known_for_department ?? ''),
+        knownFor,
+      }
+    })
+    .filter(Boolean)
+    .slice(0, 6)
+}
+
 /** One page of trending titles. */
 export async function trendingPage(type = 'all', page = 1) {
   const path =
@@ -855,10 +879,9 @@ export async function trailerFor(mediaType, tmdbId) {
 }
 
 /** Everything one person page needs: biography plus every credited title. */
-export async function personDetails(id) {
-  const raw = await cachedJson(`person:${id}`, () =>
-    tmdbGet(`/person/${id}`, { append_to_response: 'combined_credits' })
-  )
+export async function personDetails(id, { fresh = false } = {}) {
+  const load = () => tmdbGet(`/person/${id}`, { append_to_response: 'combined_credits' })
+  const raw = fresh ? await load() : await cachedJson(`person:${id}`, load)
 
   const seen = new Set()
   const credits = []

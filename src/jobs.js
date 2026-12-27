@@ -1,5 +1,6 @@
 import { processBlocklistTags } from './blocklist.js'
 import { pruneCache } from './cache.js'
+import { checkFollows } from './follows.js'
 import { MediaRequestStatus, MediaStatus } from './constants.js'
 import * as store from './db.js'
 import { forgetPlex, plexConfigured, plexLibrary, plexRecentlyAdded, testPlexConnection } from './plex.js'
@@ -178,6 +179,13 @@ export const JOBS = Object.freeze([
     type: 'PROCESS',
     minutes: 600,
     run: ({ actorId }) => runSync(actorId, ['radarr', 'sonarr', 'readarr', 'shelfarr']),
+  },
+  {
+    id: 'follow-updates',
+    name: 'Followed Authors & Actors',
+    type: 'PROCESS',
+    minutes: 360,
+    run: checkFollows,
   },
   { id: 'download-sync', name: 'Download Sync', type: 'COMMAND', minutes: 15, run: downloadSync },
   { id: 'download-sync-reset', name: 'Download Sync Reset', type: 'COMMAND', minutes: 360, run: downloadSyncReset },

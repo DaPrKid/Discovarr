@@ -12,6 +12,25 @@ It is a self-contained implementation inspired by the domain model of
 `season` entities, the same numeric lifecycle statuses, and a similar
 `/api/v1/...` API surface. No Seerr code is vendored.
 
+## New in version 2.5
+
+- **Authors and actors in Discover search** — a search now lists matching
+  authors and actors above the title grid, and both appear in the suggestions
+  dropdown. An author result opens the author page with every book by that
+  author. Author names on book cards link to the author page too.
+- **Author page fix** — an author page opens even when the catalogue does not
+  answer the `inauthor` query; it falls back to a plain name search before it
+  shows an empty shelf.
+- **Follow authors and actors** — the author page and every actor page have a
+  **Follow** button. Turn it on to get a notification when a new book appears
+  for that author or a new film or series appears for that actor. The new
+  **Followed Authors & Actors** job checks them every six hours and can be run
+  from Settings → Tasks. Turn the follow notification on under Account →
+  Notifications to send it to your push devices.
+- **Three-second autosearch** — the search starts three seconds after you stop
+  typing, even after one letter. It still works with Enter or the Search button,
+  and the `Cancel` button stops a pending search.
+
 ## New in version 2.4
 
 - **One Kindle email per account** — the Account page has a **Kindle email**
@@ -181,7 +200,7 @@ is **public**, like this repository, so `docker pull` needs no login — which i
 also what lets an Unraid Community Apps install pull it with no credentials.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.4.0
+docker pull ghcr.io/daprkid/discovarr:2.5.0
 ```
 
 Tags are the bare version (`0.3.0`), `latest` for `main` pushes, manual runs on
@@ -213,12 +232,12 @@ verbatim with the version swapped, which is why the port, PUID/PGID and volume
 appear here as on the first install.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.4.0
+docker pull ghcr.io/daprkid/discovarr:2.5.0
 docker stop discovarr && docker rm discovarr
 docker run -d --name discovarr --restart unless-stopped \
   -p 5057:5057 -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  ghcr.io/daprkid/discovarr:2.4.0
+  ghcr.io/daprkid/discovarr:2.5.0
 ```
 
 Nothing in `/data` is touched between versions; if a release ever needs a
@@ -235,7 +254,9 @@ stays at 9, so no data moves. **2.2.0** keeps the schema at 9 as well. **2.3.0**
 moves the schema to 10 to add the Kindle send history table; existing data stays
 in place and no setting is lost. **2.3.1** keeps the schema at 10 and only fixes
 book covers. **2.4.0** moves the schema to 11 to add one Kindle email column on
-each account; existing data and shared addresses stay in place.
+each account; existing data and shared addresses stay in place. **2.5.0** moves
+the schema to 12 to add the followed authors and actors tables; existing data
+stays in place.
 
 ### First run
 
@@ -323,9 +344,10 @@ anonymous pull on every release, so the install cannot break silently.
   Discover.
 - **Browse** — a sidebar on Discover for Networks, Studios, Movie Genres, Series
   Genres and Recommendations (seeded by the titles you actually request).
-- **Search that answers while you type** — Discover suggests matches with
-  posters, year and availability as you type, keyboard-navigable, and the plain
-  search form still submits when JavaScript is off.
+- **Search that answers while you type** — Discover suggests titles, authors
+  and actors with posters, year and availability, keyboard-navigable, and the
+  plain search form still submits when JavaScript is off. The search waits three
+  seconds after typing stops, then starts with one letter or more.
 - **A denser Discover grid with pages** — a full poster wall per screen and
   Previous/Next paging over trending titles and search results.
 - **Networks and studios** — the panel prints the common networks and studios as
@@ -437,7 +459,13 @@ anonymous pull on every release, so the install cannot break silently.
   and files requests, but cannot change the account, its password, its users or
   the settings.
 - **Person pages** — every name in a title's cast opens that person's biography,
-  dates and the full list of films and series they appear in.
+  dates and the full list of films and series they appear in. An actor page has
+  a **Follow** button that sends a notification when a new film or series
+  appears. Author pages have the same button for new books.
+- **Followed authors and actors** — Settings → Tasks has a **Followed Authors &
+  Actors** job. Each run checks the followed authors on Google Books and the
+  followed actors on TMDB, then notifies the account once for each new book,
+  film or series.
 - **Genre shelves** — the genre pages lead with titles from the busiest
   categories instead of a bare list of names.
 - **Requests** — movies or individual seasons, duplicate and already-available
@@ -687,8 +715,10 @@ Browsers without a barcode reader, including iOS Safari, hide the button and
 keep the search box for manual entry.
 
 The top bar search box on desktop (and the Discover search box on a phone)
-searches films, series, books and audiobooks together. Its suggestions list
-book matches first, and an ISBN or ASIN query finds the named book.
+searches films, series, books, authors and actors together. Its suggestions list
+book matches first, then matching authors and actors, and an ISBN or ASIN query
+finds the named book. A matching author card opens the author page. The search
+starts after three seconds of no typing, including after one letter.
 
 ### Plex
 
@@ -735,7 +765,7 @@ without manual `chown`:
 docker run -d --name discovarr -p 5060:5057 \
   -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  --restart unless-stopped ghcr.io/daprkid/discovarr:2.4.0
+  --restart unless-stopped ghcr.io/daprkid/discovarr:2.5.0
 ```
 
 If you prefer to run the process without root at all, start the container with
@@ -871,7 +901,10 @@ edition grouping, ISBN and ASIN search, the Books settings tab, the Send to
 Kindle button, the address picker, the attached email with its pending, sent
 and failed states, Send history with Retry, auto-send when a requested book
 arrives, Readarr files through a local Book folder, the one search box with
-books in its suggestions, and the barcode scanner markup.
+books in its suggestions, and the barcode scanner markup. The follow tests
+cover author and actor results in Discover and its suggestions, the Follow and
+Following buttons, new-book and new-title notifications, and the three-second
+autosearch.
 
 ## Limitations
 
