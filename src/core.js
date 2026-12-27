@@ -730,14 +730,19 @@ export function setDefaultServiceProfile(kind, name, actor) {
   return list
 }
 /** Per-user notification choices, saved from the Account page. */
-export function updateNotifications(user, { notifyEmail, events }) {
+export function updateNotifications(user, { notifyEmail, events, followMode }) {
   const mask = [].concat(events ?? []).reduce((total, value) => total | Number(value), 0)
   const updated = store.updateUserNotifications(user.id, {
     notifyEmail: notifyEmail === true || notifyEmail === 'true' || notifyEmail === 'on',
     notifyEvents: mask,
+    followMode: followMode === 'daily' ? 'daily' : 'instant',
   })
 
-  store.recordAudit(user.id, 'account.notifications', `email=${updated.notifyEmail} events=${updated.notifyEvents}`)
+  store.recordAudit(
+    user.id,
+    'account.notifications',
+    `email=${updated.notifyEmail} events=${updated.notifyEvents} follow=${updated.notifyFollowMode}`
+  )
   return updated
 }
 

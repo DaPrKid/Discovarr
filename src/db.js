@@ -220,7 +220,7 @@ db.exec(`
  * (which reads as version 0) and is written to be safe to re-run, because those
  * installs already hold most of these columns.
  */
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 const MIGRATIONS = [
   [
@@ -383,6 +383,30 @@ const MIGRATIONS = [
       `)
     },
   ],
+  [
+    13,
+    'follow options, daily email digest and follow email mode',
+    () => {
+      // Per-follow choices: notify only for upcoming/new items or for all new
+      // finds, and optionally request the title automatically while it is new.
+      ensureColumn('follows', 'mode', "TEXT NOT NULL DEFAULT 'upcoming'")
+      ensureColumn('follows', 'auto_request', 'INTEGER NOT NULL DEFAULT 0')
+      ensureColumn('follows', 'last_checked_at', "TEXT NOT NULL DEFAULT ''")
+      // 'instant' mails each new item; 'daily' holds them for the daily digest.
+      ensureColumn('users', 'notify_follow_mode', "TEXT NOT NULL DEFAULT 'instant'")
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS follow_digest (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          body TEXT NOT NULL DEFAULT '',
+          href TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_follow_digest_user ON follow_digest (user_id);
+      `)
+    },
+  ],
 ]
 
 export function schemaVersion() {
@@ -449,6 +473,7 @@ function mapUser(row) {
     quotaTv: row.quota_tv ?? 0,
     notifyEmail: row.notify_email === 1,
     notifyEvents: row.notify_events ?? 7,
+    notifyFollowMode: row.notify_follow_mode ?? 'instant',
     kindleEmail: row.kindle_email ?? '',
     plexId: row.plex_id ?? null,
     theme: row.theme ?? null,
@@ -521,10 +546,11 @@ export function updateUser(id, { role, permissions, quotaMovie, quotaTv }) {
   return findUserById(id)
 }
 
-export function updateUserNotifications(id, { notifyEmail = false, notifyEvents = 7 } = {}) {
-  db.prepare('UPDATE users SET notify_email = ?, notify_events = ? WHERE id = ?').run(
+export function updateUserNotifications(id, { notifyEmail = false, notifyEvents = 7, followMode = 'instant' } = {}) {
+  db.prepare('UPDATE users SET notify_email = ?, notify_events = ?, notify_follow_mode = ? WHERE id = ?').run(
     notifyEmail ? 1 : 0,
     Number(notifyEvents) || 0,
+    followMode === 'daily' ? 'daily' : 'instant',
     Number(id)
   )
   return findUserById(id)
@@ -1132,6 +1158,9 @@ function mapFollow(row) {
     key: row.follow_key,
     name: row.name,
     imagePath: row.image_path ?? '',
+    mode: row.mode === 'all' ? 'all' : 'upcoming',
+    autoRequest: row.auto_request === 1,
+    lastCheckedAt: row.last_checked_at ?? '',
     createdAt: row.created_at,
   }
 }
@@ -1169,15 +1198,51 @@ export function findFollow(userId, kind, key) {
   )
 }
 
-export function createFollow({ userId, kind, key, name, imagePath = '' }) {
+export function createFollow({ userId, kind, key, name, imagePath = '', mode = 'upcoming', autoRequest = false }) {
   db.prepare(
-    'INSERT INTO follows (user_id, kind, follow_key, name, image_path, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(Number(userId), String(kind), String(key), String(name), String(imagePath ?? ''), timestamp())
+    `INSERT INTO follows (user_id, kind, follow_key, name, image_path, mode, auto_request, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    Number(userId),
+    String(kind),
+    String(key),
+    String(name),
+    String(imagePath ?? ''),
+    mode === 'all' ? 'all' : 'upcoming',
+    autoRequest ? 1 : 0,
+    timestamp()
+  )
   return findFollow(userId, kind, key)
+}
+
+export function findFollowById(id) {
+  return mapFollow(db.prepare('SELECT * FROM follows WHERE id = ?').get(Number(id)))
+}
+
+export function updateFollowSettings(id, userId, { mode, autoRequest } = {}) {
+  const current = findFollowById(id)
+  if (!current || current.userId !== Number(userId)) return null
+  db.prepare('UPDATE follows SET mode = ?, auto_request = ? WHERE id = ? AND user_id = ?').run(
+    (mode ?? current.mode) === 'all' ? 'all' : 'upcoming',
+    autoRequest === undefined ? (current.autoRequest ? 1 : 0) : autoRequest ? 1 : 0,
+    Number(id),
+    Number(userId)
+  )
+  return findFollowById(id)
+}
+
+export function touchFollowChecked(id) {
+  db.prepare('UPDATE follows SET last_checked_at = ? WHERE id = ?').run(timestamp(), Number(id))
 }
 
 export function deleteFollow(id) {
   return Number(db.prepare('DELETE FROM follows WHERE id = ?').run(Number(id)).changes)
+}
+
+export function deleteFollowForUser(id, userId) {
+  return Number(
+    db.prepare('DELETE FROM follows WHERE id = ? AND user_id = ?').run(Number(id), Number(userId)).changes
+  )
 }
 
 export function listFollowItems(followId) {
@@ -1208,6 +1273,34 @@ export function addFollowItem({ followId, key, title, href = '', releaseDate = '
       timestamp()
     )
   return Number(info.changes) > 0
+}
+
+export function addFollowDigest({ userId, title, body = '', href = '' }) {
+  const info = db
+    .prepare('INSERT INTO follow_digest (user_id, title, body, href, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(Number(userId), String(title), String(body ?? ''), String(href ?? ''), timestamp())
+  return Number(info.lastInsertRowid)
+}
+
+export function listFollowDigest() {
+  return db
+    .prepare('SELECT * FROM follow_digest ORDER BY user_id ASC, id ASC')
+    .all()
+    .map((row) => ({
+      id: row.id,
+      userId: row.user_id,
+      title: row.title,
+      body: row.body ?? '',
+      href: row.href ?? '',
+      createdAt: row.created_at,
+    }))
+}
+
+export function deleteFollowDigest(ids) {
+  const list = [].concat(ids ?? []).map(Number).filter((id) => Number.isInteger(id) && id > 0)
+  if (!list.length) return 0
+  const statement = db.prepare('DELETE FROM follow_digest WHERE id = ?')
+  return withTransaction(() => list.reduce((count, id) => count + Number(statement.run(id).changes), 0))
 }
 
 /** Everyone who saved this title, so the sync can tell them when it lands. */
@@ -1476,6 +1569,7 @@ export const RESTORE_TABLES = Object.freeze([
   'users',
   'follows',
   'follow_items',
+  'follow_digest',
   'media',
   'seasons',
   'requests',

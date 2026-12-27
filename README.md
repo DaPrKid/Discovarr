@@ -12,6 +12,40 @@ It is a self-contained implementation inspired by the domain model of
 `season` entities, the same numeric lifecycle statuses, and a similar
 `/api/v1/...` API surface. No Seerr code is vendored.
 
+## New in version 2.6
+
+- **Typo-tolerant search** — Discover and Books search now find a title or an
+  author when a word is misspelled, such as `lemon snacket` for Lemony Snicket.
+  The `/api/v1/search` answer also carries matching authors and actors with
+  their follow state, and author and actor cards in Discover have a **Follow**
+  button.
+- **Account Following list** — Account has a **Following** panel for every
+  followed author and actor. Each row has an **Upcoming and new only** or
+  **All new finds** choice, an **Auto-request new titles** switch and an
+  **Unfollow** button.
+- **Quieter follow alerts** — The default **Upcoming and new only** mode alerts
+  for a release date in the future or within the last 30 days and records older
+  finds silently. Book editions with the same title fold into one alert, and
+  switching to **All new finds** does not replay old finds.
+- **Automatic requests per follow** — Turn on **Request new titles
+  automatically** for a follow. A new book, film or series is filed through the
+  follower's own account and permissions; the notification says when the
+  request was filed or why it could not be.
+- **Follow email alerts and a daily summary** — Follow notifications can send
+  an email when the follow event is ticked, SMTP is configured and the account
+  has email on. Choose **Instant** or **Daily summary** in Account →
+  Notifications; the new **Followed Daily Digest** job sends one summary for all
+  held items.
+- **More from people you follow** — Discover and Books show a **More from
+  people you follow** shelf for the authors and actors this account follows.
+- **Request from follow notifications** — A follow notification for a title
+  that is not yet in hand has a **Request** button, or an **Available** or
+  **Requested** badge when that applies.
+- **Follow API and Android TV** — `/api/v1/follows` lists, creates, edits and
+  deletes follows. The Android TV app shows matching authors and actors in
+  search with **Follow** and **Following** buttons, and lists followed people
+  with an **Unfollow** button.
+
 ## New in version 2.5
 
 - **Authors and actors in Discover search** — a search now lists matching
@@ -200,7 +234,7 @@ is **public**, like this repository, so `docker pull` needs no login — which i
 also what lets an Unraid Community Apps install pull it with no credentials.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.5.0
+docker pull ghcr.io/daprkid/discovarr:2.6.0
 ```
 
 Tags are the bare version (`0.3.0`), `latest` for `main` pushes, manual runs on
@@ -232,12 +266,12 @@ verbatim with the version swapped, which is why the port, PUID/PGID and volume
 appear here as on the first install.
 
 ```bash
-docker pull ghcr.io/daprkid/discovarr:2.5.0
+docker pull ghcr.io/daprkid/discovarr:2.6.0
 docker stop discovarr && docker rm discovarr
 docker run -d --name discovarr --restart unless-stopped \
   -p 5057:5057 -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  ghcr.io/daprkid/discovarr:2.5.0
+  ghcr.io/daprkid/discovarr:2.6.0
 ```
 
 Nothing in `/data` is touched between versions; if a release ever needs a
@@ -256,7 +290,9 @@ in place and no setting is lost. **2.3.1** keeps the schema at 10 and only fixes
 book covers. **2.4.0** moves the schema to 11 to add one Kindle email column on
 each account; existing data and shared addresses stay in place. **2.5.0** moves
 the schema to 12 to add the followed authors and actors tables; existing data
-stays in place.
+stays in place. **2.6.0** moves the schema to 13 to add follow settings and the
+follow digest table; existing follows keep their place and default to upcoming
+mode.
 
 ### First run
 
@@ -465,7 +501,9 @@ anonymous pull on every release, so the install cannot break silently.
 - **Followed authors and actors** — Settings → Tasks has a **Followed Authors &
   Actors** job. Each run checks the followed authors on Google Books and the
   followed actors on TMDB, then notifies the account once for each new book,
-  film or series.
+  film or series. Account → **Following** holds the per-follow mode, automatic
+  request switch and Unfollow button; notifications can also send follow email,
+  instant or as a daily summary.
 - **Genre shelves** — the genre pages lead with titles from the busiest
   categories instead of a bare list of names.
 - **Requests** — movies or individual seasons, duplicate and already-available
@@ -765,7 +803,7 @@ without manual `chown`:
 docker run -d --name discovarr -p 5060:5057 \
   -e PUID=99 -e PGID=100 \
   -v /mnt/user/appdata/discovarr:/data \
-  --restart unless-stopped ghcr.io/daprkid/discovarr:2.5.0
+  --restart unless-stopped ghcr.io/daprkid/discovarr:2.6.0
 ```
 
 If you prefer to run the process without root at all, start the container with
@@ -904,7 +942,10 @@ arrives, Readarr files through a local Book folder, the one search box with
 books in its suggestions, and the barcode scanner markup. The follow tests
 cover author and actor results in Discover and its suggestions, the Follow and
 Following buttons, new-book and new-title notifications, and the three-second
-autosearch.
+autosearch. The extra follow tests cover typo-tolerant search, the Account
+Following panel, upcoming and all modes, edition grouping, automatic requests,
+follow email and daily digest, notification Request buttons, follow shelves and
+the follow API with a TV token.
 
 ## Limitations
 

@@ -69,6 +69,10 @@ fun SearchScreen(
 
     var suggestions by remember { mutableStateOf<List<Media>>(emptyList()) }
     var everyResult by remember { mutableStateOf<List<Media>>(emptyList()) }
+    var authors by remember { mutableStateOf<List<AuthorHit>>(emptyList()) }
+    var people by remember { mutableStateOf<List<PersonHit>>(emptyList()) }
+    var follows by remember { mutableStateOf<List<Follow>>(emptyList()) }
+    var followBusy by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
@@ -97,6 +101,39 @@ fun SearchScreen(
         if (newestFirst) kept.sortedByDescending { it.year ?: "" } else kept
     }
 
+    LaunchedEffect(Unit) {
+        follows = runCatching { client.follows() }.getOrDefault(emptyList())
+    }
+
+    fun toggleFollow(kind: String, key: String, name: String, imagePath: String?, following: Boolean) {
+        if (followBusy != null) return
+        followBusy = key
+        scope.launch {
+            try {
+                if (following) {
+                    client.unfollow(kind, key)
+                    status = "Unfollowed $name"
+                } else {
+                    client.follow(kind, key, name, imagePath)
+                    status = "Following $name"
+                }
+                isError = false
+                authors = authors.map { author ->
+                    if (kind == "author" && author.key == key) author.copy(following = !following) else author
+                }
+                people = people.map { person ->
+                    if (kind == "person" && person.key == key) person.copy(following = !following) else person
+                }
+                follows = runCatching { client.follows() }.getOrDefault(follows)
+            } catch (error: Exception) {
+                status = error.message ?: "Could not change that follow"
+                isError = true
+            } finally {
+                followBusy = null
+            }
+        }
+    }
+
     // Suggestions restart the effect on every keystroke, which is the debounce:
     // somebody typing six letters quickly makes one request, not six.
     LaunchedEffect(query, type) {
@@ -119,14 +156,22 @@ fun SearchScreen(
         status = null
         scope.launch {
             try {
-                everyResult = client.search(query, type)
+                val payload = client.searchPayload(query, type)
+                everyResult = payload.results
+                authors = payload.authors
+                people = payload.people
                 searched = true
-                if (everyResult.isEmpty()) {
+                if (everyResult.isEmpty() && authors.isEmpty() && people.isEmpty()) {
                     status = "Nothing found for \"$query\"."
                     isError = true
+                } else {
+                    status = null
+                    isError = false
                 }
             } catch (error: Exception) {
                 everyResult = emptyList()
+                authors = emptyList()
+                people = emptyList()
                 status = error.message ?: "Search failed"
                 isError = true
             } finally {
@@ -164,6 +209,27 @@ fun SearchScreen(
                     onClick = { run() },
                     enabled = !busy,
                 )
+            }
+        }
+
+        if (follows.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Following", style = Palette.Label)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(follows.size) { index ->
+                            val follow = follows[index]
+                            TvButton(
+                                label = if (followBusy == follow.key) "Saving..." else "Unfollow ${follow.name}",
+                                onClick = {
+                                    toggleFollow(follow.kind, follow.key, follow.name, follow.imagePath, true)
+                                },
+                                enabled = followBusy == null,
+                                tone = Palette.SurfaceHigh,
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -242,6 +308,59 @@ fun SearchScreen(
 
         item { StatusLine(status, isError) }
 
+        if (authors.isNotEmpty() || people.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Authors and actors", style = Palette.SectionTitle)
+                    authors.forEach { author ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(author.name, style = Palette.Body)
+                                Text(
+                                    "Author · ${author.count} book${if (author.count == 1) "" else "s"}",
+                                    style = Palette.Chip,
+                                )
+                            }
+                            TvButton(
+                                label = if (author.following) "Following" else "Follow",
+                                onClick = {
+                                    toggleFollow("author", author.key, author.name, null, author.following)
+                                },
+                                enabled = followBusy == null,
+                                tone = Palette.SurfaceHigh,
+                            )
+                        }
+                    }
+                    people.forEach { person ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(person.name, style = Palette.Body)
+                                Text(
+                                    listOfNotNull(person.department, person.knownFor).joinToString(" · ")
+                                        .ifBlank { "Person" },
+                                    style = Palette.Chip,
+                                )
+                            }
+                            TvButton(
+                                label = if (person.following) "Following" else "Follow",
+                                onClick = {
+                                    toggleFollow("person", person.key, person.name, person.profilePath, person.following)
+                                },
+                                enabled = followBusy == null,
+                                tone = Palette.SurfaceHigh,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (!searched) {
             item {
                 Text(
@@ -249,7 +368,7 @@ fun SearchScreen(
                     style = Palette.BodyMuted,
                 )
             }
-        } else if (results.isEmpty()) {
+        } else if (results.isEmpty() && authors.isEmpty() && people.isEmpty()) {
             item {
                 Text(
                     "Nothing matches these filters. Widen the decade or turn the library switch off.",

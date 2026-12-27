@@ -1,4 +1,4 @@
-import { getSetting, listUsers } from './db.js'
+import { addFollowDigest, deleteFollowDigest, findUserById, getSetting, listFollowDigest, listUsers } from './db.js'
 import { sendMail } from './mail.js'
 
 const TIMEOUT_MS = 6000
@@ -139,6 +139,112 @@ export async function notify(event, { message, media = null, user = null } = {})
 /** Fire-and-forget wrapper so request handlers never wait on a webhook. */
 export function notifyLater(event, payload) {
   notify(event, payload).catch((error) => console.warn('[discovarr] notification error', error.message))
+}
+
+function followMailReady(user) {
+  const bit = EVENT_BITS.follow
+  return Boolean(
+    mailConfigured() &&
+      user?.email &&
+      user.notifyEmail &&
+      ((user.notifyEvents ?? 0) & bit) === bit
+  )
+}
+
+async function sendFollowMail(user, subject, text) {
+  const appName = getSetting('app.name') ?? 'Discovarr'
+  return sendMail({
+    host: getSetting('smtp.host'),
+    port: getSetting('smtp.port'),
+    security: getSetting('smtp.security'),
+    user: getSetting('smtp.user'),
+    password: getSetting('smtp.password'),
+    from: getSetting('smtp.from'),
+    fromName: getSetting('smtp.fromName') || appName,
+    to: user.email,
+    subject,
+    text,
+  })
+}
+
+/**
+ * Sends one follow update to the account that follows the person. An account
+ * set to a daily summary holds the item in the digest table instead, so a
+ * busy author or actor never floods the inbox.
+ */
+export async function deliverFollowEmail(userId, { title, body = '', href = '' } = {}) {
+  const user = findUserById(userId)
+  if (!followMailReady(user)) return { sent: false, reason: 'follow email is off' }
+
+  if ((user.notifyFollowMode ?? 'instant') === 'daily') {
+    addFollowDigest({ userId: user.id, title, body, href })
+    return { sent: false, queued: true }
+  }
+
+  const appName = getSetting('app.name') ?? 'Discovarr'
+  const link = href ? `\n\n${appName}: ${href}` : ''
+  try {
+    await sendFollowMail(
+      user,
+      `${appName}: ${title}`,
+      `${title}${body ? `\n${body}` : ''}${link}\n\nYou are receiving this because you follow this person in ${appName}.`
+    )
+    return { sent: true }
+  } catch (error) {
+    console.warn(`[discovarr] follow mail to ${user.email} failed: ${error.message}`)
+    return { sent: false, reason: error.message }
+  }
+}
+
+/** Sends every held follow item as one daily summary for each account. */
+export async function flushFollowDigest() {
+  if (!mailConfigured()) {
+    return { ok: true, detail: 'Mail is not configured; follow digest items stay queued' }
+  }
+
+  const rows = listFollowDigest()
+  if (!rows.length) return { ok: true, detail: 'No follow digest items to send' }
+
+  const byUser = new Map()
+  for (const row of rows) {
+    if (!byUser.has(row.userId)) byUser.set(row.userId, [])
+    byUser.get(row.userId).push(row)
+  }
+
+  const appName = getSetting('app.name') ?? 'Discovarr'
+  let sentItems = 0
+  let failedItems = 0
+  let droppedItems = 0
+
+  for (const [userId, entries] of byUser) {
+    const user = findUserById(userId)
+    const ids = entries.map((entry) => entry.id)
+    if (!followMailReady(user)) {
+      droppedItems += deleteFollowDigest(ids)
+      continue
+    }
+
+    const lines = entries.map((entry) => {
+      const detail = entry.body ? ` — ${entry.body}` : ''
+      const link = entry.href ? ` (${appName}: ${entry.href})` : ''
+      return `- ${entry.title}${detail}${link}`
+    })
+    const text = `New from people you follow:\n\n${lines.join('\n')}\n\nYou are receiving this daily summary in ${appName}.`
+
+    try {
+      await sendFollowMail(user, `${appName}: ${entries.length} follow update${entries.length === 1 ? '' : 's'}`, text)
+      deleteFollowDigest(ids)
+      sentItems += entries.length
+    } catch (error) {
+      failedItems += entries.length
+      console.warn(`[discovarr] follow digest to ${user.email} failed: ${error.message}`)
+    }
+  }
+
+  return {
+    ok: failedItems === 0,
+    detail: `${sentItems} follow item(s) sent${droppedItems ? `, ${droppedItems} dropped for accounts with follow email off` : ''}${failedItems ? `, ${failedItems} failed to send` : ''}`,
+  }
 }
 
 /** Sends one message with the saved SMTP settings, for the settings page. */

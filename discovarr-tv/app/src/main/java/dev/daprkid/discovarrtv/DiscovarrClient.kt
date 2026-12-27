@@ -107,10 +107,41 @@ class DiscovarrClient(
 
     suspend fun mediaDetail(id: Long): MediaDetail = MediaDetail.from(get("/api/v1/media/$id"))
 
-    suspend fun search(query: String, type: String = "all"): List<Media> {
-        if (query.isBlank()) return emptyList()
+    suspend fun searchPayload(query: String, type: String = "all"): SearchPayload {
+        if (query.isBlank()) return SearchPayload(emptyList(), emptyList(), emptyList())
         val path = "/api/v1/search?query=${encode(query)}&type=${encode(type)}"
-        return Media.list(get(path).optJSONArray("results"))
+        return SearchPayload.from(get(path))
+    }
+
+    suspend fun search(query: String, type: String = "all"): List<Media> =
+        searchPayload(query, type).results
+
+    // ---------------------------------------------------------------------
+    // Followed authors and actors
+    // ---------------------------------------------------------------------
+
+    suspend fun follows(): List<Follow> =
+        Follow.list(get("/api/v1/follows").optJSONArray("results"))
+
+    suspend fun follow(kind: String, key: String, name: String, imagePath: String? = null): Follow {
+        val body = JSONObject().put("kind", kind).put("key", key).put("name", name)
+        if (!imagePath.isNullOrBlank()) body.put("imagePath", imagePath)
+        val response = execute("POST", "/api/v1/follows", body)
+        if (response.status !in 200..299) {
+            throw ApiException(response.status, errorMessage(response.body) ?: "Could not follow that person")
+        }
+        val follow = JSONObject(response.body).optJSONObject("follow")
+            ?: throw ApiException(500, "The server sent an unreadable follow")
+        return Follow.from(follow)
+    }
+
+    suspend fun unfollow(kind: String, key: String): Boolean {
+        val path = "/api/v1/follows/${encodePath(kind)}/${encodePath(key)}"
+        val response = execute("DELETE", path, null)
+        if (response.status !in 200..299) {
+            throw ApiException(response.status, errorMessage(response.body) ?: "Could not unfollow that person")
+        }
+        return true
     }
 
     suspend fun requests(): List<RequestItem> =
@@ -881,6 +912,10 @@ class DiscovarrClient(
                 connection.disconnect()
             }
         }
+
+    /** URLEncoder writes a space as `+`, which a path segment does not decode back. */
+    private fun encodePath(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     private fun errorMessage(body: String): String? =
         runCatching { JSONObject(body).str("error") }.getOrNull()?.takeIf { it.isNotBlank() }

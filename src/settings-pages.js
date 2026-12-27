@@ -149,7 +149,7 @@ export function pushCard(user, devices = []) {
 
   return `<section class="panel push-card" data-push-card>
       <h2 style="margin: 0">Push notifications</h2>
-      <p class="muted small">Get a notification on this device when a request is approved, declined or arrives, even with the app closed. It follows the events you ticked above.</p>
+      <p class="muted small">Get a notification on this device when a request is approved, declined or arrives, or when a followed author or actor has new content, even with the app closed. It follows the events you ticked above.</p>
       <p class="muted small">Devices on your account: ${labels}</p>
       <div class="row">
         <button class="btn btn-sm" type="button" data-push-enable>Turn on for this device</button>

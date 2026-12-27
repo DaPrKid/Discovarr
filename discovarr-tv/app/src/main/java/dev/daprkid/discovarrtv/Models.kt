@@ -250,6 +250,109 @@ data class ServerInfo(
     }
 }
 
+/** A followed author or actor, as `/api/v1/follows` returns it. */
+data class Follow(
+    val id: Long,
+    val kind: String,
+    val key: String,
+    val name: String,
+    val imagePath: String?,
+    val mode: String,
+    val autoRequest: Boolean,
+    val lastCheckedAt: String?,
+    val following: Boolean = true,
+) {
+    companion object {
+        fun from(json: JSONObject) = Follow(
+            id = json.optLong("id"),
+            kind = json.str("kind") ?: "author",
+            key = json.str("key") ?: "",
+            name = json.str("name") ?: "Unknown",
+            imagePath = json.str("imagePath"),
+            mode = json.str("mode") ?: "upcoming",
+            autoRequest = json.optBoolean("autoRequest"),
+            lastCheckedAt = json.str("lastCheckedAt"),
+            following = json.optBoolean("following", true),
+        )
+
+        fun list(array: JSONArray?): List<Follow> {
+            if (array == null) return emptyList()
+            return (0 until array.length()).mapNotNull { index ->
+                array.optJSONObject(index)?.let(::from)
+            }
+        }
+    }
+}
+
+/** One author hit carried by `/api/v1/search` beside the title rows. */
+data class AuthorHit(
+    val name: String,
+    val count: Int,
+    val key: String,
+    val following: Boolean,
+) {
+    companion object {
+        fun from(json: JSONObject) = AuthorHit(
+            name = json.str("name") ?: "Unknown",
+            count = json.optInt("count"),
+            key = json.str("key") ?: "",
+            following = json.optBoolean("following"),
+        )
+
+        fun list(array: JSONArray?): List<AuthorHit> {
+            if (array == null) return emptyList()
+            return (0 until array.length()).mapNotNull { index ->
+                array.optJSONObject(index)?.let(::from)
+            }
+        }
+    }
+}
+
+/** One actor or other person hit carried by `/api/v1/search`. */
+data class PersonHit(
+    val id: Long,
+    val name: String,
+    val profilePath: String?,
+    val department: String?,
+    val knownFor: String?,
+    val key: String,
+    val following: Boolean,
+) {
+    companion object {
+        fun from(json: JSONObject) = PersonHit(
+            id = json.optLong("id"),
+            name = json.str("name") ?: "Unknown",
+            profilePath = json.str("profilePath"),
+            department = json.str("department"),
+            knownFor = json.str("knownFor"),
+            key = json.str("key") ?: json.optLong("id").toString(),
+            following = json.optBoolean("following"),
+        )
+
+        fun list(array: JSONArray?): List<PersonHit> {
+            if (array == null) return emptyList()
+            return (0 until array.length()).mapNotNull { index ->
+                array.optJSONObject(index)?.let(::from)
+            }
+        }
+    }
+}
+
+/** The full `/api/v1/search` payload: titles plus matching authors and people. */
+data class SearchPayload(
+    val results: List<Media>,
+    val authors: List<AuthorHit>,
+    val people: List<PersonHit>,
+) {
+    companion object {
+        fun from(json: JSONObject) = SearchPayload(
+            results = Media.list(json.optJSONArray("results")),
+            authors = AuthorHit.list(json.optJSONArray("authors")),
+            people = PersonHit.list(json.optJSONArray("people")),
+        )
+    }
+}
+
 /** Every failure the client raises carries a message fit for the TV screen. */
 class ApiException(val status: Int, message: String) : Exception(message) {
     val isAuthError: Boolean get() = status == 401

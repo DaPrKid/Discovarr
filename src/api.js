@@ -39,8 +39,10 @@ import * as store from './db.js'
 import { HttpError, readBody, sendJson } from './http.js'
 import { verifyPassword } from './passwords.js'
 import { serviceOptions, serviceSummary } from './services.js'
+import { followKey, isFollowing, toggleFollow, unfollowById, updateFollow } from './follows.js'
 import { deviceLabel, pushPublicKey, readSubscription, sendTestPush } from './push.js'
-import { searchTmdb, tmdbConfigured } from './tmdb.js'
+import { textMatchesQuery } from './searchmatch.js'
+import { searchPeople, searchTmdb, tmdbConfigured } from './tmdb.js'
 import { syncLibrary, syncState } from './sync.js'
 
 function parseType(value) {
@@ -148,7 +150,7 @@ export function registerApiRoutes(router) {
   router.get('/api/v1/search', async ({ req, res, url }) => {
     const user = requireUser(req)
     const query = url.searchParams.get('query') ?? ''
-    if (!query) return sendJson(res, 200, { results: [] })
+    if (!query) return sendJson(res, 200, { results: [], authors: [], people: [] })
 
     const type = parseType(url.searchParams.get('type'))
     const bookType = type === MediaType.BOOK || type === MediaType.AUDIOBOOK
@@ -165,37 +167,111 @@ export function registerApiRoutes(router) {
         if (identifier) identifierIds = imported?.ids ?? []
       }
     }
-    if (bookType) {
-      const results = identifierIds
-        ? getCatalogByIds(identifierIds, { type, userId: user.id })
-        : getCatalog({ type, query, userId: user.id })
-      return sendJson(res, 200, { results })
-    }
 
-    // Without a TMDB key the catalog is still a usable answer; asking TMDB
-    // would turn every search on an offline install into an error.
-    if (!tmdbConfigured()) {
-      return sendJson(res, 200, { results: getCatalog({ type, query, userId: user.id }) })
-    }
+    const bookText = (item) =>
+      [item.title, item.author, item.overview, item.publisher, ...(item.genres ?? [])]
+        .map((value) => String(value ?? '').toLowerCase())
+        .join(' ')
+    const matchingBooks = () =>
+      getCatalog({ type: 'all', userId: user.id })
+        .filter((item) => {
+          const isBook = item.mediaType === MediaType.BOOK || item.mediaType === MediaType.AUDIOBOOK
+          if (!isBook) return false
+          if (bookType) return item.mediaType === type
+          return true
+        })
+        .filter((item) =>
+          identifierIds
+            ? identifierIds.includes(item.tmdbId)
+            : textMatchesQuery(bookText(item), query)
+        )
 
-    const results = await searchTmdb(query, type)
-    if (type === 'all') {
-      const books = identifierIds
-        ? getCatalogByIds(identifierIds, { type: 'all', userId: user.id })
-        : [
-            ...getCatalog({ type: MediaType.BOOK, query, userId: user.id }),
-            ...getCatalog({ type: MediaType.AUDIOBOOK, query, userId: user.id }),
-          ]
-      const seen = new Set(results.map((item) => `${item.mediaType}:${item.tmdbId}`))
-      for (const book of books) {
-        const key = `${book.mediaType}:${book.tmdbId}`
-        if (!seen.has(key)) {
-          seen.add(key)
-          results.push(book)
+    const bookResultsFor = (list) =>
+      list.filter((item) => item.mediaType === MediaType.BOOK || item.mediaType === MediaType.AUDIOBOOK)
+    const authorEntries = (list) => {
+      const found = new Map()
+      for (const book of bookResultsFor(list)) {
+        for (const raw of String(book.author ?? '').split(/[,;]/)) {
+          const name = raw.trim()
+          if (!name) continue
+          const lower = name.toLowerCase()
+          const entry = found.get(lower) ?? { name, count: 0 }
+          entry.count += 1
+          found.set(lower, entry)
         }
       }
+      return [...found.values()]
+        .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name))
+        .slice(0, 4)
+        .map((entry) => ({
+          name: entry.name,
+          count: entry.count,
+          kind: 'author',
+          key: followKey('author', entry.name),
+          following: isFollowing(user.id, 'author', entry.name),
+        }))
     }
-    sendJson(res, 200, { results })
+    const personEntries = async () =>
+      (await searchPeople(query).catch(() => [])).map((person) => ({
+        id: person.id,
+        name: person.name,
+        profilePath: person.profilePath,
+        department: person.department,
+        knownFor: person.knownFor,
+        kind: 'person',
+        key: String(person.id),
+        following: isFollowing(user.id, 'person', person.id),
+      }))
+
+    let results = []
+    let authors = []
+    let people = []
+
+    if (bookType) {
+      if (identifierIds) {
+        results = getCatalogByIds(identifierIds, { type, userId: user.id })
+      } else {
+        results = matchingBooks()
+        if (!results.length) results = getCatalog({ type, query, userId: user.id })
+      }
+      authors = authorEntries(results)
+    } else if (!tmdbConfigured()) {
+      // Without a TMDB key the catalog is still a usable answer; asking TMDB
+      // would turn every search on an offline install into an error.
+      const local = getCatalog({ type, query, userId: user.id })
+      const films = local.filter(
+        (item) => item.mediaType === MediaType.MOVIE || item.mediaType === MediaType.TV
+      )
+      const books = type === 'all' ? matchingBooks() : []
+      const seen = new Set()
+      results = []
+      for (const item of [...books, ...films]) {
+        const key = `${item.mediaType}:${item.tmdbId}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        results.push(item)
+      }
+      authors = authorEntries(books)
+    } else {
+      results = await searchTmdb(query, type)
+      if (type === 'all') {
+        const books = identifierIds
+          ? getCatalogByIds(identifierIds, { type: 'all', userId: user.id })
+          : matchingBooks()
+        const seen = new Set(results.map((item) => `${item.mediaType}:${item.tmdbId}`))
+        for (const book of books) {
+          const key = `${book.mediaType}:${book.tmdbId}`
+          if (!seen.has(key)) {
+            seen.add(key)
+            results.push(book)
+          }
+        }
+      }
+      authors = authorEntries(results)
+      people = await personEntries()
+    }
+
+    sendJson(res, 200, { results, authors, people })
   })
 
   // The catalog is the household's, not the internet's: the HTML pages all
@@ -393,6 +469,62 @@ export function registerApiRoutes(router) {
   router.post('/api/v1/push/test', async ({ req, res }) => {
     const user = requireUser(req)
     sendJson(res, 200, await sendTestPush(user.id))
+  })
+
+  router.get('/api/v1/follows', ({ req, res }) => {
+    const user = requireUser(req)
+    sendJson(res, 200, {
+      results: store.listFollowsForUser(user.id).map((follow) => ({ ...follow, following: true })),
+    })
+  })
+
+  router.post('/api/v1/follows', async ({ req, res }) => {
+    const user = requireUser(req)
+    const body = await readBody(req)
+    const kind = body.kind === 'author' || body.kind === 'person' ? body.kind : ''
+    const key = followKey(kind, body.key ?? body.name ?? body.id)
+    if (!kind || !key) throw new HttpError(400, 'A follow needs kind and key')
+
+    const existing = store.findFollow(user.id, kind, key)
+    if (existing) {
+      const follow =
+        body.mode !== undefined || body.autoRequest !== undefined
+          ? updateFollow(user, existing.id, { mode: body.mode, autoRequest: body.autoRequest })
+          : existing
+      sendJson(res, 200, { follow })
+      return
+    }
+
+    const result = await toggleFollow(user, {
+      kind,
+      key,
+      name: body.name ?? key,
+      imagePath: body.imagePath,
+      mode: body.mode,
+      autoRequest: body.autoRequest,
+    })
+    sendJson(res, 201, { follow: result.follow })
+  })
+
+  router.patch('/api/v1/follows/:id', async ({ req, res, params }) => {
+    const user = requireUser(req)
+    const body = await readBody(req)
+    const follow = updateFollow(user, Number(params.id), {
+      mode: body.mode,
+      autoRequest: body.autoRequest,
+    })
+    sendJson(res, 200, { follow })
+  })
+
+  router.delete('/api/v1/follows/:kind/:key', async ({ req, res, params }) => {
+    const user = requireUser(req)
+    const kind = params.kind === 'author' || params.kind === 'person' ? params.kind : ''
+    const key = followKey(kind, params.key)
+    if (!kind || !key) throw new HttpError(400, 'A follow needs kind and key')
+    const existing = store.findFollow(user.id, kind, key)
+    if (!existing) throw new HttpError(404, 'Follow not found')
+    const removed = unfollowById(user, existing.id)
+    sendJson(res, 200, { ok: true, follow: removed })
   })
 
   router.get('/api/v1/services/:kind/options', async ({ req, res, params }) => {

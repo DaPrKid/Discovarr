@@ -97,7 +97,8 @@ import {
   testBookCatalog,
 } from './bookcatalog.js'
 import { parseBookIdentifier } from './bookident.js'
-import { followKey, isFollowing, toggleFollow } from './follows.js'
+import { followKey, followedAuthorNames, followedPersonTitles, isFollowing, toggleFollow, unfollowById, updateFollow } from './follows.js'
+import { textMatchesQuery } from './searchmatch.js'
 import { cardKey, cardLinks, serviceLinks } from './watch.js'
 import {
   forgetPlex,
@@ -1086,6 +1087,7 @@ function discoverBody({
   trailers = new Map(),
   authors = [],
   people = [],
+  followedItems = [],
 }) {
   const tabs = [
     ['all', 'All'],
@@ -1132,15 +1134,19 @@ function discoverBody({
               : 'Try a wider filter.'
           }</p>`)
 
+  const searchReturnTo = `/${query ? `?${new URLSearchParams({ q: query, ...(type !== 'all' ? { type } : {}) })}` : ''}`
   const authorCards = authors.length
     ? `<section class="people-section">
         <h2 class="section-title">Authors</h2>
         <div class="people-grid">${authors
           .map(
-            (author) => `<a class="person-card" href="${escapeHtml(authorHref(author.name))}">
-              <span class="person-avatar">${escapeHtml(initials(author.name))}</span>
-              <span class="person-card-text"><strong>${escapeHtml(author.name)}</strong><span class="muted small">Author · ${author.count} book${author.count === 1 ? '' : 's'}</span></span>
-            </a>`
+            (author) => `<article class="person-card">
+              <a class="person-card-link" href="${escapeHtml(authorHref(author.name))}">
+                <span class="person-avatar">${escapeHtml(initials(author.name))}</span>
+                <span class="person-card-text"><strong>${escapeHtml(author.name)}</strong><span class="muted small">Author · ${author.count} book${author.count === 1 ? '' : 's'}</span></span>
+              </a>
+              ${followButton(user, { kind: 'author', key: author.name, name: author.name, returnTo: searchReturnTo })}
+            </article>`
           )
           .join('')}</div>
       </section>`
@@ -1150,16 +1156,35 @@ function discoverBody({
         <h2 class="section-title">Actors and people</h2>
         <div class="people-grid">${people
           .map(
-            (person) => `<a class="person-card" href="/person/${person.id}">
-              ${
-                person.profilePath
-                  ? `<img class="person-avatar" src="${escapeHtml(artwork(person.profilePath, 'w185'))}" alt="" loading="lazy" />`
-                  : `<span class="person-avatar">${escapeHtml(initials(person.name))}</span>`
-              }
-              <span class="person-card-text"><strong>${escapeHtml(person.name)}</strong><span class="muted small">${escapeHtml(
-                `${departmentLabel(person.department)}${person.knownFor ? ` · ${person.knownFor}` : ''}`
-              )}</span></span>
-            </a>`
+            (person) => `<article class="person-card">
+              <a class="person-card-link" href="/person/${person.id}">
+                ${
+                  person.profilePath
+                    ? `<img class="person-avatar" src="${escapeHtml(artwork(person.profilePath, 'w185'))}" alt="" loading="lazy" />`
+                    : `<span class="person-avatar">${escapeHtml(initials(person.name))}</span>`
+                }
+                <span class="person-card-text"><strong>${escapeHtml(person.name)}</strong><span class="muted small">${escapeHtml(
+                  `${departmentLabel(person.department)}${person.knownFor ? ` · ${person.knownFor}` : ''}`
+                )}</span></span>
+              </a>
+              ${followButton(user, { kind: 'person', key: String(person.id), name: person.name, imagePath: person.profilePath ?? '', returnTo: searchReturnTo })}
+            </article>`
+          )
+          .join('')}</div>
+      </section>`
+    : ''
+  const followedShelf = followedItems.length
+    ? `<section class="follow-section">
+        <h2 class="section-title">More from people you follow</h2>
+        <div class="grid">${followedItems
+          .map(({ item, local }) =>
+            mediaCard(item, {
+              returnTo: '/',
+              local,
+              plex: plexFor(plex, item.mediaType, item.tmdbId),
+              watch: badges.get(cardKey(item.mediaType, item.tmdbId)) ?? null,
+              user,
+            })
           )
           .join('')}</div>
       </section>`
@@ -1283,6 +1308,7 @@ function discoverBody({
     ${hero}
     ${query || filtered ? '' : `<div class="tabs">${tabLinks}</div>`}
     ${grid}
+    ${followedShelf}
     ${
       filters?.collections
         ? ''
@@ -1397,7 +1423,7 @@ function filterBooks(items, filters, identifierIds = null) {
       const text = [item.title, item.author, item.overview, item.publisher, ...(item.genres ?? [])]
         .map((value) => String(value ?? '').toLowerCase())
         .join(' ')
-      if (!terms.every((term) => text.includes(term))) return false
+      if (!textMatchesQuery(text, filters.q)) return false
     }
     if (filters.type !== 'all' && item.mediaType !== filters.type) return false
     if (filters.available && item.status !== MediaStatus.AVAILABLE) return false
@@ -2244,7 +2270,7 @@ function booksRail(filters, genres) {
 }
 
 /** The Books tab: shelf, search, filters and pages, like Discover for books. */
-function booksBody({ items, filters, page, totalPages, enabled, configured, catalog = false, error = null, user = null }) {
+function booksBody({ items, filters, page, totalPages, enabled, configured, catalog = false, error = null, user = null, followedBooks = [] }) {
   const recommendations = filters.section === 'recommendations'
   const requested = filters.section === 'requested'
   const heading = recommendations
@@ -2313,6 +2339,16 @@ function booksBody({ items, filters, page, totalPages, enabled, configured, cata
     </div>
     ${alert({ error })}
     ${onlineNote ? `<p class="alert alert-warn">${escapeHtml(onlineNote)}</p>` : ''}
+    ${
+      followedBooks.length && !narrowed && !recommendations && !requested
+        ? `<section class="follow-section">
+            <h2 class="section-title">More from people you follow</h2>
+            <div class="books-grid">${followedBooks
+              .map((item) => mediaCard(item, { returnTo: bookHref(filters), local: item, user }))
+              .join('')}</div>
+          </section>`
+        : ''
+    }
     ${grid}
     ${pagination({ page, totalPages, basePath: '/books', params: bookQuery(filters), center: true })}
   </div>
@@ -3770,7 +3806,49 @@ function collectionPageBody({ collection, parts, notice, error }) {
     </form>`
 }
 
-function notificationsBody({ items, notice, error }) {
+/** A Request button on a follow notification, when the title is not in hand yet. */
+function notificationAction(item, user) {
+  if (item.kind !== 'follow' || !item.href) return ''
+
+  const direct = String(item.href).match(/^\/media\/(\d+)/)
+  const remote = String(item.href).match(/^\/title\/(movie|tv)\/(\d+)/)
+  let media = null
+  let action = ''
+  let hidden = ''
+
+  if (direct) {
+    media = store.getMedia(Number(direct[1]))
+    if (media) action = `/media/${media.id}/request`
+  } else if (remote) {
+    media = store.getMediaByTmdb(Number(remote[2]), remote[1])
+    if (media) {
+      action = `/media/${media.id}/request`
+    } else {
+      action = '/media/import'
+      hidden = `<input type="hidden" name="mediaType" value="${escapeHtml(remote[1])}" /><input type="hidden" name="tmdbId" value="${escapeHtml(remote[2])}" />`
+    }
+  }
+
+  if (!action) return ''
+  if (media?.status === MediaStatus.AVAILABLE) {
+    return '<span class="badge badge-available">Available</span>'
+  }
+  const active =
+    media &&
+    (media.activeRequests > 0 ||
+      media.status === MediaStatus.PENDING ||
+      media.status === MediaStatus.PROCESSING ||
+      media.status === MediaStatus.PARTIALLY_AVAILABLE)
+  if (active) return '<span class="badge badge-pending">Requested</span>'
+
+  return `<form method="post" action="${escapeHtml(action)}" class="notification-request">
+      ${hidden}
+      <input type="hidden" name="returnTo" value="/notifications" />
+      <button class="btn btn-sm" type="submit">Request</button>
+    </form>`
+}
+
+function notificationsBody({ items, notice, error, user = null }) {
   const list = items.length
     ? `<div class="notification-list">${items
         .map(
@@ -3780,11 +3858,14 @@ function notificationsBody({ items, notice, error }) {
               <span class="muted small">${escapeHtml(item.createdAt.slice(0, 16).replace('T', ' '))}</span>
             </div>
             ${item.body ? `<p class="muted small">${escapeHtml(item.body)}</p>` : ''}
-            ${item.href ? `<a class="small" href="${escapeHtml(item.href)}">Open the title →</a>` : ''}
+            <div class="notification-actions">
+              ${item.href ? `<a class="small" href="${escapeHtml(item.href)}">Open the title →</a>` : ''}
+              ${notificationAction(item, user)}
+            </div>
           </article>`
         )
         .join('')}</div>`
-    : '<p class="empty">Nothing yet. Approvals, declines and titles arriving will show up here.</p>'
+    : '<p class="empty">Nothing yet. Approvals, declines, titles arriving and follow updates will show up here.</p>'
 
   return `<div class="page-head">
       <div>
@@ -3855,12 +3936,46 @@ function requestsBody({ user, result, filter, notice, error }) {
 // Account
 // ---------------------------------------------------------------------------
 
-function accountBody({ user, quota, notice, error }) {
+function accountBody({ user, quota, follows = [], notice, error }) {
+  const followRows = follows
+    .map(
+      (follow) => `<form method="post" action="/follows/${follow.id}/settings" class="follow-manage-row">
+        <div class="follow-manage-who">
+          ${
+            follow.imagePath
+              ? `<img class="person-avatar" src="${escapeHtml(artwork(follow.imagePath, 'w185'))}" alt="" loading="lazy" />`
+              : `<span class="person-avatar">${escapeHtml(initials(follow.name))}</span>`
+          }
+          <span class="person-card-text"><strong>${escapeHtml(follow.name)}</strong><span class="muted small">${follow.kind === 'author' ? 'Author' : 'Actor'}${
+            follow.lastCheckedAt ? ` · Last checked ${escapeHtml(follow.lastCheckedAt.slice(0, 16).replace('T', ' '))}` : ''
+          }</span></span>
+        </div>
+        <label>Notify me
+          <select name="mode">
+            <option value="upcoming"${follow.mode === 'upcoming' ? ' selected' : ''}>Upcoming and new only</option>
+            <option value="all"${follow.mode === 'all' ? ' selected' : ''}>All new finds</option>
+          </select>
+        </label>
+        <label class="checkbox"><input type="checkbox" name="autoRequest" value="1"${follow.autoRequest ? ' checked' : ''} /> <span>Request new titles automatically</span></label>
+        <div class="request-actions">
+          <button class="btn btn-sm" type="submit">Save follow</button>
+          <button class="btn btn-sm btn-danger" type="submit" formaction="/follows/${follow.id}/delete" formnovalidate>Unfollow</button>
+        </div>
+      </form>`
+    )
+    .join('')
+
   return `<h1>Account</h1>
     ${alert({ notice, error })}
     <section class="panel">
       <p><strong>${escapeHtml(user.username)}</strong> <span class="muted">${escapeHtml(user.email)}</span></p>
       <p class="muted small">Monthly quotas: movies ${quota.movie.used}/${quota.movie.limit || '∞'} · series ${quota.tv.used}/${quota.tv.limit || '∞'}</p>
+    </section>
+
+    <section class="panel following-panel" id="following">
+      <h2 style="margin: 0">Following</h2>
+      <p class="muted small">Authors and actors you follow. The Followed Authors & Actors job checks them for new books, films and series. Automatic requests still need the right request permission and follow admin approval unless your account can auto-approve.</p>
+      ${followRows || '<p class="empty">You do not follow anyone yet. Use Follow on an author or actor page or a search result.</p>'}
     </section>
 
     <form method="post" action="/account/kindle-email" class="stack panel">
@@ -3902,6 +4017,13 @@ function accountBody({ user, quota, notice, error }) {
         <label class="checkbox"><input type="checkbox" name="events" value="8" ${(user.notifyEvents ?? 0) & 8 ? 'checked' : ''} /> <span>A request of mine fails to send</span></label>
         <label class="checkbox"><input type="checkbox" name="events" value="16" ${(user.notifyEvents ?? 0) & 16 ? 'checked' : ''} /> <span>New books or titles from authors and actors I follow</span></label>
       </fieldset>
+      <label>Follow emails
+        <select name="followMode">
+          <option value="instant"${(user.notifyFollowMode ?? 'instant') !== 'daily' ? ' selected' : ''}>One email for each new item</option>
+          <option value="daily"${(user.notifyFollowMode ?? 'instant') === 'daily' ? ' selected' : ''}>One daily summary</option>
+        </select>
+      </label>
+      <p class="muted small">Follow emails use the SMTP settings and need “New books or titles from authors and actors I follow” ticked above.</p>
       <button class="btn btn-sm" type="submit">Save notification preferences</button>
     </form>
 
@@ -4305,9 +4427,23 @@ export function registerPageRoutes(router) {
       }
     }
 
+    // Titles from people this account follows get their own shelf on the home
+    // page. Titles already in the main grid stay out of it.
+    let followedItems = []
+    if (!filtered && !query && currentPage === 1 && configured) {
+      const mainKeys = new Set(items.map(({ item }) => `${item.mediaType}:${item.tmdbId}`))
+      followedItems = (await followedPersonTitles(user.id, 16))
+        .filter((item) => !mainKeys.has(`${item.mediaType}:${item.tmdbId}`))
+        .slice(0, 12)
+        .map((item) => ({
+          item,
+          local: store.getMediaByTmdb(item.tmdbId, item.mediaType),
+        }))
+    }
+
     // Card badges come from the per-title cache under a short budget: a slow
     // service costs the grid a badge rather than the page.
-    const badges = await cardLinks(items.map(({ item }) => item))
+    const badges = await cardLinks([...items, ...followedItems].map(({ item }) => item))
 
     // Hero trailers load only for the few titles the carousel can show, and
     // stay cached so each Discover visit does not ask TMDB again.
@@ -4346,6 +4482,7 @@ export function registerPageRoutes(router) {
         trailers,
         authors,
         people,
+        followedItems,
       }),
     })
   })
@@ -4378,6 +4515,16 @@ export function registerPageRoutes(router) {
       ...getCatalog({ type: MediaType.AUDIOBOOK, userId: user.id }),
     ])
     const scoped = filters.type === 'all' ? all : all.filter((item) => item.mediaType === filters.type)
+    const followedNames = followedAuthorNames(user.id)
+    const followedBooks = followedNames.size
+      ? groupBookEditions(
+          all.filter((item) =>
+            String(item.author ?? '')
+              .split(/[,;]/)
+              .some((name) => followedNames.has(name.trim().toLowerCase()))
+          )
+        ).slice(0, 8)
+      : []
     // Recommendations follow the authors this account already asked for.
     // Requested keeps only books with an open request or an active download.
     const isRequested = (item) => {
@@ -4420,6 +4567,7 @@ export function registerPageRoutes(router) {
           catalog,
           error: catalogError,
           user,
+          followedBooks,
         }),
         booksRail(filters, genres)
       ),
@@ -4552,13 +4700,25 @@ export function registerPageRoutes(router) {
       if (identifier) identifierIds = imported?.ids ?? []
     }
 
+    const shelfAll = groupBookEditions([
+      ...getCatalog({ type: MediaType.BOOK, userId: user.id }),
+      ...getCatalog({ type: MediaType.AUDIOBOOK, userId: user.id }),
+    ])
+    const matchesQuery = (item) =>
+      textMatchesQuery(
+        [item.title, item.author, item.overview, item.publisher, ...(item.genres ?? [])].join(' '),
+        query
+      )
+    const shelfMatches = shelfAll.filter(matchesQuery)
+    // Local titles still answer a suggestion when TMDB is off or slow.
+    const localMatches = groupBookEditions(
+      getCatalog({ type, userId: user.id }).filter(matchesQuery)
+    )
     let found = []
     if (bookType) {
-      found = groupBookEditions(
-        identifierIds
-          ? getCatalogByIds(identifierIds, { type, userId: user.id })
-          : getCatalog({ type, query, userId: user.id })
-      )
+      found = identifierIds
+        ? groupBookEditions(getCatalogByIds(identifierIds, { type, userId: user.id }))
+        : shelfMatches.filter((item) => item.mediaType === type)
     } else if (identifier && identifierIds) {
       // An ISBN or ASIN names a book, so it does not query the film catalogue.
       found = groupBookEditions(getCatalogByIds(identifierIds, { type: 'all', userId: user.id }))
@@ -4569,13 +4729,9 @@ export function registerPageRoutes(router) {
         found = []
       }
       if (type === 'all') {
-        const books = groupBookEditions([
-          ...getCatalog({ type: MediaType.BOOK, query, userId: user.id }),
-          ...getCatalog({ type: MediaType.AUDIOBOOK, query, userId: user.id }),
-        ])
         const combined = []
         const seen = new Set()
-        for (const entry of [...books, ...found]) {
+        for (const entry of [...localMatches, ...found]) {
           const key = `${entry.mediaType}:${entry.tmdbId}`
           if (seen.has(key)) continue
           seen.add(key)
@@ -4585,19 +4741,17 @@ export function registerPageRoutes(router) {
       }
     }
     if (!found.length) {
-      found = identifierIds
-        ? getCatalogByIds(identifierIds, { type, userId: user.id })
-        : getCatalog({ type, query, userId: user.id })
+      if (identifierIds) {
+        found = getCatalogByIds(identifierIds, { type, userId: user.id })
+      } else if (bookType) {
+        found = shelfMatches.filter((item) => item.mediaType === type)
+      } else {
+        found = localMatches
+      }
       if (bookType) found = groupBookEditions(found)
     }
 
-    const shelfBooks =
-      type === 'all'
-        ? groupBookEditions([
-            ...getCatalog({ type: MediaType.BOOK, query, userId: user.id }),
-            ...getCatalog({ type: MediaType.AUDIOBOOK, query, userId: user.id }),
-          ])
-        : []
+    const shelfBooks = type === 'all' ? shelfMatches : []
     const authors = type === 'all' ? matchingAuthors(query, shelfBooks) : []
     const people = type === 'all' && tmdbConfigured() ? await searchPeople(query).catch(() => []) : []
 
@@ -5420,6 +5574,7 @@ export function registerPageRoutes(router) {
         items: store.listNotifications(user.id),
         notice: url.searchParams.get('notice'),
         error: url.searchParams.get('err'),
+        user,
       }),
     })
   })
@@ -5471,6 +5626,7 @@ export function registerPageRoutes(router) {
       body: accountBody({
         user,
         quota: quotaSummary(user),
+        follows: store.listFollowsForUser(user.id),
         notice: url.searchParams.get('notice'),
         error: url.searchParams.get('err'),
       }),
@@ -5525,6 +5681,8 @@ export function registerPageRoutes(router) {
         key,
         name: body.name,
         imagePath: body.imagePath,
+        mode: body.mode,
+        autoRequest: body.autoRequest,
       })
       const name = result.follow?.name ?? (String(body.name ?? '').trim() || 'this person')
       redirect(
@@ -5533,6 +5691,37 @@ export function registerPageRoutes(router) {
       )
     } catch (error) {
       failure(res, returnTo, error)
+    }
+  })
+
+  router.post('/follows/:id/settings', async ({ req, res, params }) => {
+    const user = requireUser(req)
+    const body = await readBody(req)
+
+    try {
+      const follow = updateFollow(user, Number(params.id), {
+        mode: body.mode,
+        autoRequest: body.autoRequest !== undefined,
+      })
+      redirect(
+        res,
+        `/account?notice=${encodeURIComponent(`Saved follow for ${follow.name}`)}#following`
+      )
+    } catch (error) {
+      failure(res, '/account', error)
+    }
+  })
+
+  router.post('/follows/:id/delete', ({ req, res, params }) => {
+    const user = requireUser(req)
+    try {
+      const follow = unfollowById(user, Number(params.id))
+      redirect(
+        res,
+        `/account?notice=${encodeURIComponent(`Unfollowed ${follow.name}`)}#following`
+      )
+    } catch (error) {
+      failure(res, '/account', error)
     }
   })
 
@@ -5557,6 +5746,7 @@ export function registerPageRoutes(router) {
       updateNotifications(user, {
         notifyEmail: body.notifyEmail !== undefined,
         events: body.events,
+        followMode: body.followMode,
       })
       redirect(res, withMessage('/account', 'notice', 'Notification preferences saved'))
     } catch (error) {
